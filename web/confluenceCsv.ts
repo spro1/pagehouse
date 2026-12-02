@@ -5,32 +5,52 @@
 
 export type CsvTable = Record<string, string>[]
 
-/** RFC 4180 CSV: quoted fields may hold commas, doubled quotes and line breaks. */
-export function parseCsv(text: string): CsvTable {
-  const rows: string[][] = []
-  let row: string[] = []
-  let field = ''
-  let quoted = false
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i]
-    if (quoted) {
-      if (c === '"') {
-        if (text[i + 1] === '"') (field += '"'), i++
-        else quoted = false
-      } else field += c
-    } else if (c === '"') quoted = true
-    else if (c === ',') (row.push(field), (field = ''))
-    else if (c === '\n' || c === '\r') {
-      if (c === '\r' && text[i + 1] === '\n') i++
-      row.push(field)
-      rows.push(row)
-      ;(row = []), (field = '')
-    } else field += c
+const utf8 = new TextDecoder()
+
+/** RFC 4180 CSV: quoted fields may hold commas, doubled quotes and line breaks.
+ *  Works on the bytes and only turns the rows it keeps into text: bodycontent.csv holds every version of every page
+ *  (hundreds of MB), far more than fits in memory as rows. `keep` sees a row through a getter by column name. */
+export function parseCsv(bytes: Uint8Array, keep?: (get: (col: string) => string) => boolean): CsvTable {
+  const out: CsvTable = []
+  let head: string[] | null = null
+  let cells: number[] = [] // start and end of each field of the current row
+  const text = (i: number) => {
+    const s = cells[i * 2], e = cells[i * 2 + 1]
+    if (s === undefined) return ''
+    if (bytes[s] !== 34) return utf8.decode(bytes.subarray(s, e))
+    return utf8.decode(bytes.subarray(s + 1, e - 1 > s && bytes[e - 1] === 34 ? e - 1 : e)).replaceAll('""', '"')
   }
-  if (field || row.length) (row.push(field), rows.push(row))
-  const [head, ...body] = rows
-  return body.filter((r) => r.length > 1 || r[0]).map((r) => Object.fromEntries(head.map((h, i) => [h, r[i] ?? ''])))
+  const endRow = () => {
+    if (cells.length > 2 || cells[1] > cells[0]) {
+      if (!head) head = Array.from({ length: cells.length / 2 }, (_, i) => text(i))
+      else if (!keep || keep((col) => text(head!.indexOf(col)))) out.push(Object.fromEntries(head.map((h, i) => [h, text(i)])))
+    }
+    cells = []
+  }
+  let start = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0
+  let quoted = false
+  for (let i = start; i < bytes.length; i++) {
+    const c = bytes[i]
+    if (quoted) {
+      if (c !== 34) continue
+      if (bytes[i + 1] === 34) i++
+      else quoted = false
+    } else if (c === 34) quoted = true
+    else if (c === 44) (cells.push(start, i), (start = i + 1))
+    else if (c === 10 || c === 13) {
+      cells.push(start, i)
+      endRow()
+      if (c === 13 && bytes[i + 1] === 10) i++
+      start = i + 1
+    }
+  }
+  if (start < bytes.length || cells.length) (cells.push(start, bytes.length), endRow())
+  return out
 }
+
+const live = (r: Record<string, string>) => r.content_status === 'current' && !r.prevver
+/** The pages, folders and blog posts an import creates: current versions only. */
+export const livePages = (content: CsvTable) => content.filter((r) => live(r) && (r.contenttype === 'PAGE' || r.contenttype === 'FOLDER' || r.contenttype === 'BLOGPOST'))
 
 export type CsvPage = {
   id: string; parent: string | null; kind: 'page' | 'folder'; title: string; position: number; html: string
@@ -45,8 +65,7 @@ const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
 
 /** Turns the tables into pages, parents before children isn't guaranteed: the caller orders them. */
 export function planCsv(t: { content: CsvTable; bodies: CsvTable; labels?: CsvTable; contentLabels?: CsvTable }, unknown: Map<string, number>, user?: string): CsvPage[] {
-  const live = (r: Record<string, string>) => r.content_status === 'current' && !r.prevver
-  const pages = t.content.filter((r) => live(r) && (r.contenttype === 'PAGE' || r.contenttype === 'FOLDER' || r.contenttype === 'BLOGPOST'))
+  const pages = livePages(t.content)
   const ids = new Set(pages.map((p) => p.contentid))
   const body = new Map(t.bodies.filter((b) => b.bodytypeid === '2').map((b) => [b.contentid, b.body]))
   // Attachments: the newest version of each, by page.
