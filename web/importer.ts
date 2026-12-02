@@ -10,6 +10,7 @@
 import { Editor } from '@tiptap/core'
 import { Markdown } from '@tiptap/markdown'
 import { gunzipSync, unzipSync } from 'fflate'
+import { confluencePageId } from './confluenceLinks.ts'
 import { parseCsv, planCsv } from './confluenceCsv.ts'
 import { api } from './api.ts'
 import { extensions } from './editor/extensions.tsx'
@@ -598,9 +599,12 @@ export async function run(p: Plan, spaceId: number, parentId: number | null, onP
   }
   // Links between imported pages (to .md/.html files, or [[wiki links]] by name) now point at the new pages.
   const byName = new Map<string, number>()
+  const byConfluenceId = new Map<string, number>()
   for (const d of p.docs) {
     const id = ids.get(d.key)
     if (!id) continue
+    const exported = d.key.match(/(?:^|[/_])(\d{5,})\.html?$/i)
+    if (exported) byConfluenceId.set(exported[1], id)
     for (const n of [d.title, stripNotionId(stripExt(baseName(d.path)))]) if (!byName.has(n.toLowerCase())) byName.set(n.toLowerCase(), id)
   }
   // "#wiki:Title" is a link by page name (the editor only keeps links with known schemes, so it rides on "#").
@@ -608,7 +612,8 @@ export async function run(p: Plan, spaceId: number, parentId: number | null, onP
   for (const d of p.docs) {
     const id = ids.get(d.key)
     // Only pages that link to other files need a second look; the rest are done.
-    if (!id || !internal.test(JSON.stringify(d.doc))) continue
+    const json = JSON.stringify(d.doc)
+    if (!id || !(internal.test(json) || (byConfluenceId.size && /\/pages\/(edit-v2\/|viewpage\.action\?pageId=)?\d{5,}/.test(json)))) continue
     try {
       const cur = await api<{ doc: Json; title: string }>(`/api/pages/${id}`)
       const linked = await rewrite(cur.doc, async (u) => {
@@ -619,6 +624,8 @@ export async function run(p: Plan, spaceId: number, parentId: number | null, onP
           if (!target) warnings.push({ kind: 'link-outside', page: d.title, pageId: id, item: name })
           return target ? `#/p/${target}` : `#/search?q=${encodeURIComponent(name)}`
         }
+        const old = byConfluenceId.get(confluencePageId(u) ?? '')
+        if (old) return `#/p/${old}`
         if (/^([a-z][a-z0-9+.-]*:|#|\/api\/)/i.test(u)) return u
         try {
           const target = ids.get(norm(`${d.dir}/${decodeURIComponent(u.split(/[?#]/)[0])}`))
