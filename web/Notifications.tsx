@@ -28,7 +28,8 @@ export function Bell() {
     count()
     const timer = setInterval(count, 60_000)
     addEventListener('focus', count)
-    return () => (clearInterval(timer), removeEventListener('focus', count))
+    addEventListener('ph:notified', count)
+    return () => (clearInterval(timer), removeEventListener('focus', count), removeEventListener('ph:notified', count))
   }, [])
   useEffect(() => {
     if (!open) return
