@@ -6,7 +6,7 @@
 
 | Installed with | Upgrade |
 |---|---|
-| One-line install (Docker, Podman) | In the install folder: `scripts/upgrade.sh <version>`, e.g. `scripts/upgrade.sh 0.5.0` |
+| One-line install (Docker, Podman) | In the install folder: `scripts/upgrade.sh <version>`, e.g. `scripts/upgrade.sh 0.5.1` |
 | Offline bundle | Extract the new bundle and run `sh pagehouse-<version>/install.sh --dir <install folder>` |
 | Kubernetes (Helm) | `helm upgrade <name> pagehouse-<version>.tgz -n <namespace> --reuse-values` |
 
@@ -29,6 +29,14 @@
 **Skipping versions:** you can upgrade across several versions at once; every missing migration applies in order. Read the notes for **every version you skip** below.
 
 ## Notes per version
+
+### 0.5.0 → 0.5.1
+
+No database changes. The changes are all in importing:
+- **A ZIP can be up to 1 GB.** A larger one is refused before reading, with its size: unzip it and choose the folder instead, which has no limit. Larger ZIPs failed before too, with a misleading "permission" error from the browser.
+- **An import keeps running with its dialog closed** and leaves a notification when it ends (also by mail and personal webhook, for people who have those on). It still runs in the browser: keep the tab open.
+- **Confluence HTML export:** links between pages that Confluence wrote as addresses on the old site now lead to the imported pages. Pages imported earlier keep their old links; delete and import them again to fix them.
+- **Confluence CSV export:** a large export (a `bodycontent.csv` of hundreds of MB) no longer runs out of memory.
 
 ### 0.4.0 → 0.5.0
 
