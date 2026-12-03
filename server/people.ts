@@ -250,6 +250,18 @@ export function registerPeople(app: Hono<any>, { db, fail, visibleFor }: Deps) {
     else await db.query('UPDATE notifications SET read_at = now() WHERE user_id = $1 AND read_at IS NULL', [me(c).id])
     return c.json({ ok: true })
   })
+  // An import runs in the browser and can outlast its dialog, so when it ends it leaves a note in its owner's own bell,
+  // pointing at the first page it made (one they can open).
+  app.post('/api/notifications/import', async (c) => {
+    const b = await c.req.json().catch(() => ({}))
+    const v = visibleFor(c)
+    await db.query(
+      `INSERT INTO notifications (user_id, kind, actor_id, page_id)
+       SELECT $1, 'import', $1, p.id FROM pages p WHERE p.id = $2 AND p.deleted_at IS NULL AND ${v.sql('p', 3)}`,
+      [me(c).id, Number(b.pageId) || 0, ...v.params],
+    )
+    return c.json({ ok: true })
+  })
 }
 
 /**
