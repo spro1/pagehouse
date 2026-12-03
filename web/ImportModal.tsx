@@ -1,11 +1,24 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, useSyncExternalStore } from 'react'
+import { api } from './api.ts'
 import { t, type Key } from './i18n.ts'
 import { Icon } from './icons.tsx'
 import { Modal } from './ui.tsx'
 import type { Plan, Progress, Result, Warning } from './importer.ts'
 
-type Props = { spaceId: number; spaceName: string; parentId: number | null; parentTitle?: string; onClose: () => void; onDone: () => void }
-type Step = { s: 'pick'; error?: string } | { s: 'reading' } | { s: 'review'; plan: Plan } | { s: 'running'; p: Progress } | { s: 'done'; r: Result }
+type Props = { spaceId: number; spaceName: string; parentId: number | null; parentTitle?: string; onClose: () => void }
+type Job = { s: 'running'; p: Progress } | { s: 'done'; r: Result }
+type Step = { s: 'pick'; error?: string } | { s: 'reading' } | { s: 'review'; plan: Plan } | Job
+
+// The browser can't hold much more than this in memory at once (Chrome fails near 2 GB with a misleading
+// "permission" error), and a ZIP is read whole. A folder is read file by file, so it has no such limit.
+const MAX_ZIP = 1024 ** 3
+
+// A running import belongs to the page, not to the dialog: the dialog can be closed and opened again meanwhile.
+let job: Job | null = null
+const watchers = new Set<() => void>()
+const setJob = (j: Job | null) => ((job = j), watchers.forEach((f) => f()))
+const watch = (f: () => void) => (watchers.add(f), () => void watchers.delete(f))
+const leaving = (e: BeforeUnloadEvent) => e.preventDefault()
 
 /** Page titles in tree order with their depth, for the preview list. */
 function preview(plan: Plan): { title: string; depth: number }[] {
@@ -31,8 +44,11 @@ function preview(plan: Plan): { title: string; depth: number }[] {
 // The importer pulls in the Markdown parser and ZIP reader; load it only when someone imports.
 const load = () => import('./importer.ts')
 
-export function ImportModal({ spaceId, spaceName, parentId, parentTitle, onClose, onDone }: Props) {
-  const [step, setStep] = useState<Step>({ s: 'pick' })
+export function ImportModal({ spaceId, spaceName, parentId, parentTitle, onClose: shut }: Props) {
+  const [picking, setStep] = useState<Step>({ s: 'pick' })
+  const step: Step = useSyncExternalStore(watch, () => job) ?? picking
+  // Closing on the result clears it; closing while it runs leaves it running.
+  const onClose = () => (job?.s === 'done' && setJob(null), shut())
   const [over, setOver] = useState(false)
   const input = useRef<HTMLInputElement>(null)
   const folder = useRef<HTMLInputElement>(null)
@@ -40,6 +56,8 @@ export function ImportModal({ spaceId, spaceName, parentId, parentTitle, onClose
 
   async function choose(files: File[]) {
     if (!files.length) return
+    const big = files.find((f) => /\.zip$/i.test(f.name) && f.size > MAX_ZIP)
+    if (big) return setStep({ s: 'pick', error: t('import.zipTooBig', { name: big.name, size: (big.size / MAX_ZIP).toFixed(1) }) })
     setStep({ s: 'reading' })
     try {
       const m = await load()
@@ -52,20 +70,28 @@ export function ImportModal({ spaceId, spaceName, parentId, parentTitle, onClose
   }
   async function start(plan: Plan) {
     const m = await load()
-    setStep({ s: 'running', p: { done: 0, total: plan.kind === 'pagehouse' ? plan.manifest.pages.length : plan.docs.length, current: '' } })
-    const r = await m.run(plan, spaceId, parentId, (p) => setStep({ s: 'running', p }))
-    setStep({ s: 'done', r })
-    onDone()
+    setJob({ s: 'running', p: { done: 0, total: plan.kind === 'pagehouse' ? plan.manifest.pages.length : plan.docs.length, current: '' } })
+    addEventListener('beforeunload', leaving)
+    try {
+      const r = await m.run(plan, spaceId, parentId, (p) => setJob({ s: 'running', p }))
+      setJob({ s: 'done', r })
+      if (r.created[0]) await api('/api/notifications/import', { json: { pageId: r.created[0].id } }).then(() => dispatchEvent(new CustomEvent('ph:notified')), () => {})
+    } catch (e: any) {
+      setJob(null)
+      setStep({ s: 'pick', error: t('import.failed', { msg: e.message }) })
+    } finally {
+      removeEventListener('beforeunload', leaving)
+      dispatchEvent(new CustomEvent('ph:tree-changed'))
+    }
   }
 
   const count = step.s === 'review' ? (step.plan.kind === 'pagehouse' ? step.plan.manifest.pages.length : step.plan.docs.length) : 0
-  const busy = step.s === 'reading' || step.s === 'running'
   const footer = (
     <>
       <span className="note-text">{t('import.safe')}</span>
       {step.s === 'done' ? (
         <>
-          <button onClick={() => setStep({ s: 'pick' })}>{t('import.again')}</button>
+          <button onClick={() => (setJob(null), setStep({ s: 'pick' }))}>{t('import.again')}</button>
           {step.r.created[0] && (
             <button className="primary" onClick={() => ((location.hash = `#/p/${step.r.created[0].id}`), onClose())}>
               {t('import.openFirst', { title: step.r.created[0].title.slice(0, 24) })}
@@ -74,7 +100,7 @@ export function ImportModal({ spaceId, spaceName, parentId, parentTitle, onClose
         </>
       ) : (
         <>
-          <button onClick={onClose} disabled={step.s === 'running'}>{t('common.cancel')}</button>
+          <button onClick={onClose} disabled={step.s === 'reading'}>{t(step.s === 'running' ? 'common.close' : 'common.cancel')}</button>
           <button className="primary" disabled={step.s !== 'review'} onClick={() => step.s === 'review' && start(step.plan)}>
             {t('import.start', { n: count })}
           </button>
@@ -84,8 +110,8 @@ export function ImportModal({ spaceId, spaceName, parentId, parentTitle, onClose
   )
 
   return (
-    <Modal title={t('import.title')} onClose={busy ? () => {} : onClose} footer={footer}>
-      <p className="muted small import-where">{t('import.into', { where })}</p>
+    <Modal title={t('import.title')} onClose={step.s === 'reading' ? () => {} : onClose} footer={footer}>
+      {step.s !== 'running' && step.s !== 'done' && <p className="muted small import-where">{t('import.into', { where })}</p>}
       <div className="import-area">
         {step.s === 'pick' && (
           <div
@@ -126,6 +152,7 @@ export function ImportModal({ spaceId, spaceName, parentId, parentTitle, onClose
             <div className="progress"><span style={{ width: `${(step.p.done / Math.max(step.p.total, 1)) * 100}%` }} /></div>
             <b>{t('import.running', { done: step.p.done, total: step.p.total })}</b>
             <span className="muted small ellipsis">{step.p.current}</span>
+            <span className="muted small">{t('import.background')}</span>
           </div>
         )}
         {step.s === 'done' && (
