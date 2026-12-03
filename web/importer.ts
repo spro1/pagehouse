@@ -11,7 +11,7 @@ import { Editor } from '@tiptap/core'
 import { Markdown } from '@tiptap/markdown'
 import { gunzipSync, unzipSync } from 'fflate'
 import { confluencePageId } from './confluenceLinks.ts'
-import { parseCsv, planCsv } from './confluenceCsv.ts'
+import { livePages, parseCsv, planCsv } from './confluenceCsv.ts'
 import { api } from './api.ts'
 import { extensions } from './editor/extensions.tsx'
 import { ALERT_TO_CALLOUT } from '../server/markdown.ts'
@@ -429,14 +429,16 @@ export function plan(items: Item[]): Plan {
 
 /** Confluence Cloud CSV export: content.csv and bodycontent.csv side by side (".csv.gz" names, gzipped or not). */
 function csvPlan(items: Item[], files: Plan['files']): Plan | null {
-  const table = (name: string) => {
+  const table = (name: string, keep?: Parameters<typeof parseCsv>[1]) => {
     const it = items.find((i) => i.data && new RegExp(`(^|/)${name}\\.csv(\\.gz)?$`, 'i').test(i.path))
     if (!it?.data) return undefined
     const bytes = it.data[0] === 0x1f && it.data[1] === 0x8b ? gunzipSync(it.data) : it.data
-    return parseCsv(decode(bytes))
+    return parseCsv(bytes, keep)
   }
   const content = table('content')
-  const bodies = table('bodycontent')
+  // Only the bodies of pages that will be created: the table also holds every earlier version.
+  const wanted = content && new Set(livePages(content).map((p) => p.contentid))
+  const bodies = table('bodycontent', (get) => get('bodytypeid') === '2' && wanted!.has(get('contentid')))
   if (!content || !bodies) return null
   // Paths in the upload are relative to the folder holding content.csv.
   const base = dirOf(items.find((i) => /(^|\/)content\.csv(\.gz)?$/i.test(i.path))!.path)
