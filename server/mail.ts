@@ -11,12 +11,14 @@ export const TEXT = {
     subject: (n: number) => (n === 1 ? '1 new notification' : `${n} new notifications`),
     mention: '{actor} mentioned you in {page}', comment_mention: '{actor} mentioned you in a comment on {page}',
     reply: '{actor} replied to your comment on {page}', comment: '{actor} commented on {page}', update: '{actor} updated {page}',
+    import: 'Your import has finished. It starts at {page}',
     footer: 'You can turn these emails off in Settings.',
   },
   ko: {
     subject: (n: number) => `새 알림 ${n}개`,
     mention: '{actor}님이 {page}에서 나를 언급했습니다', comment_mention: '{actor}님이 {page}의 댓글에서 나를 언급했습니다',
     reply: '{actor}님이 {page}에서 내 댓글에 답했습니다', comment: '{actor}님이 {page}에 댓글을 달았습니다', update: '{actor}님이 {page}을(를) 수정했습니다',
+    import: '가져오기가 끝났습니다. {page}부터 확인하세요',
     footer: '설정에서 이메일 알림을 끌 수 있습니다.',
   },
 }

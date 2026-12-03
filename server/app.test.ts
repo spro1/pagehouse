@@ -529,6 +529,14 @@ test('mentions and replies notify people who can see the page; home lists viewed
   await insider.call('POST', '/api/notifications/read', {})
   assert.equal((await insider.json('GET', '/api/notifications/count')).unread, 0)
 
+  // A finished import notifies its own author, and only about a page they can open.
+  await insider.call('POST', '/api/notifications/import', { pageId: pg.id })
+  n = await insider.json('GET', '/api/notifications')
+  assert.deepEqual([n.unread, n.items[0].kind, n.items[0].pageId], [1, 'import', pg.id])
+  await outsider.call('POST', '/api/notifications/import', { pageId: secret.id })
+  assert.ok(!(await outsider.json('GET', '/api/notifications')).items.some((i: any) => i.pageId === secret.id))
+  await insider.call('POST', '/api/notifications/read', {})
+
   await insider.call('GET', `/api/pages/${pg.id}`)
   const home = await insider.json('GET', '/api/home')
   assert.equal(home.viewed[0].id, pg.id)

@@ -417,7 +417,6 @@ function Workspace({ me, route, onLogout }: { me: User; route: Route; onLogout: 
           parentId={importing.parentId}
           parentTitle={importing.parentTitle}
           onClose={() => setImporting(null)}
-          onDone={loadPages}
         />
       )}
       {newSpace && (
