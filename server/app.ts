@@ -20,7 +20,7 @@ import { metricsMiddleware, onServerError } from './metrics.ts'
 import { mailEnabled, sendMail } from './mail.ts'
 import { registerMcp } from './mcp.ts'
 import { registerPreview } from './preview.ts'
-import { createNodeWebSocket } from '@hono/node-ws'
+import { upgradeWebSocket } from '@hono/node-server'
 import { mentionedInDoc, mentionedInText, notify, registerPeople } from './people.ts'
 
 type User = { id: number; email: string; name: string; role: string; locale: string | null; theme: string | null }
@@ -289,7 +289,7 @@ export function createApp(db: Db, dataDir: string) {
   )
 
   app.post('/api/auth/register', async (c) => {
-    const b = await c.req.json().catch(() => ({}))
+    const b = await c.req.json<any>().catch(() => ({}))
     const email = str(b.email, 200)?.toLowerCase()
     const name = str(b.name, 100)
     if (!email || !/^\S+@\S+\.\S+$/.test(email) || !name || typeof b.password !== 'string' || b.password.length < 8)
@@ -330,7 +330,7 @@ export function createApp(db: Db, dataDir: string) {
   })
 
   app.post('/api/auth/login', async (c) => {
-    const b = await c.req.json().catch(() => ({}))
+    const b = await c.req.json<any>().catch(() => ({}))
     const email = String(b.email ?? '').toLowerCase()
     if (throttled(c, email)) return tooMany(c)
     // With SSO and PASSWORD_LOGIN=0 only admins may still use a password (a way back in if the provider is down).
@@ -346,7 +346,7 @@ export function createApp(db: Db, dataDir: string) {
   })
 
   app.post('/api/auth/reset', async (c) => {
-    const b = await c.req.json().catch(() => ({}))
+    const b = await c.req.json<any>().catch(() => ({}))
     if (typeof b.password !== 'string' || b.password.length < 8) return fail(c, 400, 'password_short')
     if (throttled(c, 'reset')) return tooMany(c)
     const hash = hashPassword(b.password)
@@ -374,7 +374,7 @@ export function createApp(db: Db, dataDir: string) {
   // or not the address has an account, so this can't be used to find out who does.
   app.post('/api/auth/forgot', async (c) => {
     if (!mailEnabled()) return fail(c, 404, 'mail_off')
-    const b = await c.req.json().catch(() => ({}))
+    const b = await c.req.json<any>().catch(() => ({}))
     const email = String(b.email ?? '').trim().toLowerCase()
     if (throttled(c, `forgot:${email}`)) return tooMany(c)
     failed(c, `forgot:${email}`) // every request counts toward the limit, so nobody gets flooded with mail
@@ -503,7 +503,7 @@ export function createApp(db: Db, dataDir: string) {
     return c.body(readFileSync(path), 200, { 'Content-Type': mime, 'Cache-Control': 'public, max-age=31536000, immutable' })
   })
   app.put('/api/admin/branding', async (c) => {
-    const b = await c.req.json().catch(() => ({}))
+    const b = await c.req.json<any>().catch(() => ({}))
     // Each field is optional; null brings back the default.
     const patch: { name?: string | null; accent?: string | null } = {}
     if ('name' in b) {
@@ -539,7 +539,7 @@ export function createApp(db: Db, dataDir: string) {
   })
 
   app.patch('/api/me', async (c) => {
-    const b = await c.req.json().catch(() => ({}))
+    const b = await c.req.json<any>().catch(() => ({}))
     const locale = b.locale === undefined ? undefined : LOCALES.includes(b.locale) ? b.locale : null
     const theme = b.theme === undefined ? undefined : ['system', 'light', 'dark'].includes(b.theme) ? b.theme : null
     const emailNotify = typeof b.emailNotify === 'boolean' ? b.emailNotify : null
@@ -561,7 +561,7 @@ export function createApp(db: Db, dataDir: string) {
   app.post('/api/me/tokens', async (c) => {
     // A token can't mint more tokens: only a signed-in browser session can.
     if (!getCookie(c, 'sid')) return fail(c, 403, 'login_required')
-    const b = await c.req.json().catch(() => ({}))
+    const b = await c.req.json<any>().catch(() => ({}))
     const name = str(b.name, 100)
     const days = Number(b.days ?? 90)
     if (!name || !Number.isInteger(days) || days < 1 || days > 365) return fail(c, 400, 'bad_request')
@@ -576,7 +576,7 @@ export function createApp(db: Db, dataDir: string) {
   })
 
   app.post('/api/me/password', async (c) => {
-    const b = await c.req.json().catch(() => ({}))
+    const b = await c.req.json<any>().catch(() => ({}))
     const user = c.get('user')
     const row = await one('SELECT password_hash FROM users WHERE id = $1', [user.id])
     if (throttled(c, user.email)) return tooMany(c)
@@ -596,7 +596,7 @@ export function createApp(db: Db, dataDir: string) {
   )
 
   app.patch('/api/admin/users/:id', async (c) => {
-    const b = await c.req.json().catch(() => ({}))
+    const b = await c.req.json<any>().catch(() => ({}))
     if (id(c) === c.get('user').id) return fail(c, 400, 'cannot_change_self')
     if (b.role !== undefined && !['admin', 'member'].includes(b.role)) return fail(c, 400, 'bad_request')
     const r = await db.query(
@@ -632,7 +632,7 @@ export function createApp(db: Db, dataDir: string) {
   })
 
   app.post('/api/admin/invites', async (c) => {
-    const b = await c.req.json().catch(() => ({}))
+    const b = await c.req.json<any>().catch(() => ({}))
     const role = b.role === 'admin' ? 'admin' : 'member'
     const token = randomBytes(24).toString('hex')
     await db.query(`INSERT INTO invites (token_hash, role, created_by, expires_at) VALUES ($1, $2, $3, now() + interval '7 days')`,
@@ -690,7 +690,7 @@ export function createApp(db: Db, dataDir: string) {
   const who = (c: Context<Env>) => [c.get('user').role === 'admin', c.get('user').id]
 
   app.post('/api/pages', async (c) => {
-    const b = await c.req.json().catch(() => ({}))
+    const b = await c.req.json<any>().catch(() => ({}))
     const title = str(b.title, 500) ?? 'Untitled'
     const kind = b.kind === 'folder' ? 'folder' : 'page'
     const spaceId = Number(b.spaceId)
@@ -733,7 +733,7 @@ export function createApp(db: Db, dataDir: string) {
     await collab.flush(pageId)
     const src = await livePage(pageId)
     if (!src) return fail(c, 404, 'page_not_found')
-    const b = await c.req.json().catch(() => ({}))
+    const b = await c.req.json<any>().catch(() => ({}))
     const title = str(b.title, 500) ?? `${src.title} (copy)`
     const [admin, uid] = who(c)
     // With children: every live descendant the caller can see, parents first. Hidden ones (and so their subtrees) stay out.
@@ -837,7 +837,7 @@ export function createApp(db: Db, dataDir: string) {
   app.put('/api/pages/:id/labels', async (c) => {
     const denied = await guard(c, id(c), 'edit')
     if (denied) return denied
-    const b = await c.req.json().catch(() => ({}))
+    const b = await c.req.json<any>().catch(() => ({}))
     if (!Array.isArray(b.labels)) return fail(c, 400, 'bad_request')
     const labels = [...new Set(b.labels.map(normLabel).filter(Boolean))].slice(0, 30)
     await tx(db, async (q) => {
@@ -862,7 +862,7 @@ export function createApp(db: Db, dataDir: string) {
   app.put('/api/pages/:id/icon', async (c) => {
     const denied = await guard(c, id(c), 'edit')
     if (denied) return denied
-    const b = await c.req.json().catch(() => ({}))
+    const b = await c.req.json<any>().catch(() => ({}))
     const icon = b.icon === null || b.icon === '' ? null : typeof b.icon === 'string' ? b.icon.trim() : undefined
     if (icon === undefined || (icon !== null && (icon.length > 16 || !/^[\p{Extended_Pictographic}\p{Regional_Indicator}\u200d\ufe0f\u20e3\p{Emoji_Modifier}\p{Emoji_Component}]+$/u.test(icon) || !/[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(icon))))
       return fail(c, 400, 'bad_request')
@@ -873,7 +873,7 @@ export function createApp(db: Db, dataDir: string) {
   app.put('/api/pages/:id/star', async (c) => {
     const denied = await guard(c, id(c), 'view')
     if (denied) return denied
-    const b = await c.req.json().catch(() => ({}))
+    const b = await c.req.json<any>().catch(() => ({}))
     await db.query(b.starred
       ? 'INSERT INTO page_stars (user_id, page_id) VALUES ($1, $2) ON CONFLICT DO NOTHING'
       : 'DELETE FROM page_stars WHERE user_id = $1 AND page_id = $2', [c.get('user').id, id(c)])
@@ -883,14 +883,14 @@ export function createApp(db: Db, dataDir: string) {
   app.put('/api/pages/:id/watch', async (c) => {
     const denied = await guard(c, id(c), 'view')
     if (denied) return denied
-    const b = await c.req.json().catch(() => ({}))
+    const b = await c.req.json<any>().catch(() => ({}))
     if (b.watching) await db.query('INSERT INTO page_watches (user_id, page_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [c.get('user').id, id(c)])
     else await db.query('DELETE FROM page_watches WHERE user_id = $1 AND page_id = $2', [c.get('user').id, id(c)])
     return c.json({ watching: !!b.watching })
   })
 
   app.post('/api/pages/:id/move', async (c) => {
-    const b = await c.req.json().catch(() => ({}))
+    const b = await c.req.json<any>().catch(() => ({}))
     const parentId = b.parentId == null ? null : Number(b.parentId)
     const index = Number.isInteger(b.index) && b.index >= 0 ? b.index : Number.MAX_SAFE_INTEGER
     const denied = (await guard(c, id(c), 'edit')) ?? (parentId !== null && Number.isInteger(parentId) ? await guard(c, parentId, 'edit') : null)
@@ -983,7 +983,7 @@ export function createApp(db: Db, dataDir: string) {
   )
 
   app.post('/api/pages/:id/comments', async (c) => {
-    const b = await c.req.json().catch(() => ({}))
+    const b = await c.req.json<any>().catch(() => ({}))
     const body = str(b.body, 10000)
     if (!body) return fail(c, 400, 'empty_comment')
     const denied = await guard(c, id(c), 'view')
@@ -1009,7 +1009,7 @@ export function createApp(db: Db, dataDir: string) {
   })
 
   app.patch('/api/comments/:id', async (c) => {
-    const b = await c.req.json().catch(() => ({}))
+    const b = await c.req.json<any>().catch(() => ({}))
     if (typeof b.resolved !== 'boolean') return fail(c, 400, 'bad_request')
     const cm = await one('SELECT page_id, author_id FROM comments WHERE id = $1 AND deleted_at IS NULL', [id(c)])
     // Whoever started the thread, or anyone who may edit the page, can close it; readers only read.
@@ -1117,7 +1117,6 @@ export function createApp(db: Db, dataDir: string) {
       return r && { ...r, updatedBy: u.name }
     },
   })
-  const ws = createNodeWebSocket({ app })
   app.get('/api/collab/:id', async (c, next) => {
     // Browsers send Origin on WebSocket upgrades but no CORS check applies, so refuse other sites here.
     const origin = c.req.header('origin')
@@ -1129,11 +1128,11 @@ export function createApp(db: Db, dataDir: string) {
     }
     const a = await access(id(c), c.get('user'))
     if (!a) return fail(c, 404, 'page_not_found')
-    return ws.upgradeWebSocket(() => collab.connect(id(c), c.get('user').id, a === 'edit', c.req.query('epoch') || undefined))(c, next)
+    return upgradeWebSocket(() => collab.connect(id(c), c.get('user').id, a === 'edit', c.req.query('epoch') || undefined))(c, next)
   })
 
   app.put('/api/pages/:id', async (c) => {
-    const b = await c.req.json().catch(() => ({}))
+    const b = await c.req.json<any>().catch(() => ({}))
     const title = str(b.title, 500)
     if (!title || b.doc?.type !== 'doc' || !Number.isInteger(b.version)) return fail(c, 400, 'bad_request')
     const denied = await guard(c, id(c), 'edit')
@@ -1282,7 +1281,7 @@ export function createApp(db: Db, dataDir: string) {
   app.put('/api/pages/:id/restrictions', async (c) => {
     const denied = await guard(c, id(c), 'edit')
     if (denied) return denied
-    const b = await c.req.json().catch(() => ({}))
+    const b = await c.req.json<any>().catch(() => ({}))
     if (!Array.isArray(b.entries) || b.entries.length > 1000) return fail(c, 400, 'bad_request')
     const user = c.get('user')
     const map = new Map<number, 'view' | 'edit'>()
@@ -1387,5 +1386,5 @@ export function createApp(db: Db, dataDir: string) {
     visibleFor: (c) => ({ sql: (alias, first) => visible(alias, first, first + 1), params: who(c) }),
   })
 
-  return Object.assign(app, { injectWebSocket: ws.injectWebSocket, collab, webhooks: hooks })
+  return Object.assign(app, { collab, webhooks: hooks })
 }

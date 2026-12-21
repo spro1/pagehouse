@@ -204,7 +204,7 @@ export function createWebhooks(db: Db) {
     const cols = `id, name, url, events, space_id AS "spaceId", enabled, created_at AS "createdAt",
       last_at AS "lastAt", last_status AS "lastStatus", last_error AS "lastError"`
     const parse = async (c: Context) => {
-      const b = await c.req.json().catch(() => ({}))
+      const b = await c.req.json<any>().catch(() => ({}))
       const url = httpUrl(b.url)
       const events = Array.isArray(b.events) ? EVENTS.filter((e) => b.events.includes(e)) : []
       const name = String(b.name ?? '').trim().slice(0, 100)
@@ -254,7 +254,7 @@ export function createWebhooks(db: Db) {
 
     // A person's own notification webhook: test it before relying on it.
     app.post('/api/me/webhook/test', async (c) => {
-      const url = httpUrl((await c.req.json().catch(() => ({}))).url)
+      const url = httpUrl((await c.req.json<any>().catch(() => ({}))).url)
       if (!url) return fail(c, 400, 'bad_request')
       const ko = c.get('user').locale === 'ko'
       try {
