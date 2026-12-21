@@ -1,4 +1,5 @@
 import { serve } from '@hono/node-server'
+import { WebSocketServer } from 'ws'
 import { serveStatic } from '@hono/node-server/serve-static'
 import { compress } from 'hono/compress'
 import type { Context } from 'hono'
@@ -52,8 +53,7 @@ app.get('/assets/*', (c) => c.text('Not found', 404))
 app.get('*', shell)
 
 const port = Number(process.env.PORT ?? 3000)
-const server = serve({ fetch: app.fetch, port }, () => console.log(`pagehouse listening on http://localhost:${port}`))
-app.injectWebSocket(server)
+const server = serve({ fetch: app.fetch, port, websocket: { server: new WebSocketServer({ noServer: true }) } }, () => console.log(`pagehouse listening on http://localhost:${port}`))
 
 // On stop or upgrade, let in-flight requests (saves) finish before exiting.
 for (const sig of ['SIGTERM', 'SIGINT'] as const)

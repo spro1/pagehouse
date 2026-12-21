@@ -28,7 +28,7 @@ export function registerMcp(app: Hono<any>) {
   app.delete('/api/mcp', (c) => c.body(null, 405, { Allow: 'POST' }))
 
   app.post('/api/mcp', async (c) => {
-    const msg = await c.req.json().catch(() => null)
+    const msg = await c.req.json<any>().catch(() => null)
     if (Array.isArray(msg)) return c.json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Batches are not supported' } }, 400)
     if (!msg || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') return c.json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid request' } }, 400)
     // Notifications (no id) need no answer.

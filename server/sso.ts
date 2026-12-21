@@ -279,7 +279,7 @@ export function registerSsoAdmin(app: Hono<any>, source: SsoSource) {
   app.get('/api/admin/sso', async (c) => c.json(await view(c)))
   app.put('/api/admin/sso', async (c) => {
     if (source.env()) return c.json({ error: 'SSO is set by environment variables.', code: 'sso_env' }, 409)
-    const b = await c.req.json().catch(() => ({}))
+    const b = await c.req.json<any>().catch(() => ({}))
     const old = await source.stored()
     const issuer = b.issuer ? httpUrl(b.issuer) : ''
     if (issuer === null) return c.json({ error: 'The issuer must be an http(s) URL.', code: 'sso_issuer' }, 400)
@@ -307,7 +307,7 @@ export function registerSsoAdmin(app: Hono<any>, source: SsoSource) {
   })
   // Checks an issuer before saving: admins only, and only http(s) URLs.
   app.post('/api/admin/sso/test', async (c) => {
-    const b = await c.req.json().catch(() => ({}))
+    const b = await c.req.json<any>().catch(() => ({}))
     const issuer = httpUrl(b.issuer)
     if (!issuer) return c.json({ ok: false, error: 'The issuer must be an http(s) URL.' })
     discoveries.delete(issuer)
