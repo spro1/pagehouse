@@ -10,7 +10,7 @@
 import { Editor } from '@tiptap/core'
 import { Markdown } from '@tiptap/markdown'
 import { gunzipSync, unzipSync } from 'fflate'
-import { confluencePageId } from './confluenceLinks.ts'
+import { confluencePageId, exportedPageId } from './confluenceLinks.ts'
 import { livePages, parseCsv, planCsv } from './confluenceCsv.ts'
 import { api } from './api.ts'
 import { extensions } from './editor/extensions.tsx'
@@ -605,8 +605,8 @@ export async function run(p: Plan, spaceId: number, parentId: number | null, onP
   for (const d of p.docs) {
     const id = ids.get(d.key)
     if (!id) continue
-    const exported = d.key.match(/(?:^|[/_])(\d{5,})\.html?$/i)
-    if (exported) byConfluenceId.set(exported[1], id)
+    const exported = exportedPageId(d.key)
+    if (exported) byConfluenceId.set(exported, id)
     for (const n of [d.title, stripNotionId(stripExt(baseName(d.path)))]) if (!byName.has(n.toLowerCase())) byName.set(n.toLowerCase(), id)
   }
   // "#wiki:Title" is a link by page name (the editor only keeps links with known schemes, so it rides on "#").

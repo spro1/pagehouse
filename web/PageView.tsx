@@ -5,6 +5,8 @@ import { useEffect, useRef, useState } from 'react'
 import { EditorContent, useEditor, useEditorState, type Editor } from '@tiptap/react'
 import { BubbleMenu } from '@tiptap/react/menus'
 import { CellSelection } from '@tiptap/pm/tables'
+import { NodeSelection } from '@tiptap/pm/state'
+import { confluenceTitle } from './confluenceLinks.ts'
 import { ApiError, api, ago, fullDate, listPeople, listPrincipals, pkey, toast, type Person, type Principal, type User, shortDate } from './api.ts'
 import { PrincipalLabel } from './SpaceSettings.tsx'
 import { t } from './i18n.ts'
@@ -127,14 +129,20 @@ function LoadedPage({ page, live, me, onTitle, onDeleted }: { page: Page; live: 
         ev.preventDefault()
         return takeFiles(ev.dataTransfer.files, view.posAtCoords({ left: ev.clientX, top: ev.clientY })?.pos)
       },
-      // Links can't be followed by a plain click while editing (that places the cursor):
-      // ⌘/Ctrl-click opens them, and a plain click does when the page is read-only.
-      handleClick: (view, _pos, e) => {
-        // An empty href is a link the editor refused to render (javascript: and the like).
-        const a = (e.target as HTMLElement).closest('a[href]:not([href=""])') as HTMLAnchorElement | null
-        if (!a || !(e.metaKey || e.ctrlKey || !view.editable) || !safeHref(a.getAttribute('href'))) return false
-        window.open(a.href, '_blank', 'noopener')
-        return true
+      // A click follows a link, as readers of an imported wiki expect. Alt-click places the cursor in it instead,
+      // and a drag across it still selects. A DOM click rather than handleClick: a read-only page's links would
+      // otherwise also open natively.
+      handleDOMEvents: {
+        click: (view, e) => {
+          const a = (e.target as HTMLElement).closest('a[href]:not([href=""])') as HTMLAnchorElement | null
+          // An empty href is a link the editor refused to render (javascript: and the like).
+          const href = a?.getAttribute('href')
+          const sel = view.state.selection
+          if (!a || !href || e.altKey || (!sel.empty && !(sel instanceof NodeSelection)) || !safeHref(href)) return false
+          e.preventDefault()
+          followLink(href, a.href, e.metaKey || e.ctrlKey)
+          return true
+        },
       },
     },
   })
@@ -692,6 +700,23 @@ function Toc({ editor }: { editor: Editor }) {
 }
 
 type Entry = Principal & { level: 'view' | 'edit' }
+
+/** Links to pages here open in place; ⌘/Ctrl-click and everything else open in a new tab. */
+async function followLink(href: string, url: string, newTab: boolean) {
+  const open = () => window.open(url, '_blank', 'noopener')
+  if (newTab) return void open()
+  if (href.startsWith('#/')) return void (location.hash = href)
+  // A link still pointing at the old Confluence site goes to the page of that title, if it was imported.
+  const title = confluenceTitle(href)
+  if (!title) return void open()
+  // shortcut: opening after the lookup can trip a strict popup blocker (Safari), rewrite such links in the stored pages if that bites
+  const hit = await api(`/api/search?scope=title&limit=50&q=${encodeURIComponent(title)}`).then(
+    (r) => r.results.find((p: { title: string }) => p.title.toLowerCase() === title.toLowerCase()),
+    () => null,
+  )
+  if (hit) location.hash = `#/p/${hit.id}`
+  else open()
+}
 
 function RestrictionsModal({ pageId, me, canEdit, onClose, onSaved }: {
   pageId: number; me: User; canEdit: boolean; onClose: () => void; onSaved: (restricted: boolean) => void
