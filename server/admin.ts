@@ -251,7 +251,7 @@ export function registerAdmin(app: Hono<any>, { db, filesDir, fail, collab }: De
   })
 
   app.put('/api/admin/backup-policy', async (c) => {
-    const b = await c.req.json().catch(() => ({}))
+    const b = await c.req.json<any>().catch(() => ({}))
     const int = (v: unknown, min: number, max: number) => (Number.isInteger(v) && (v as number) >= min && (v as number) <= max ? (v as number) : null)
     const p = { intervalHours: int(b.intervalHours, 1, 168), keep: int(b.keep, 1, 365), maxAgeDays: int(b.maxAgeDays, 0, 3650), manualMaxAgeDays: int(b.manualMaxAgeDays, 0, 3650) }
     if (Object.values(p).some((v) => v === null)) return fail(c, 400, 'bad_request')
@@ -263,7 +263,7 @@ export function registerAdmin(app: Hono<any>, { db, filesDir, fail, collab }: De
   })
 
   app.put('/api/admin/settings', async (c) => {
-    const b = await c.req.json().catch(() => ({}))
+    const b = await c.req.json<any>().catch(() => ({}))
     if (!('storageLimitGb' in b)) return fail(c, 400, 'bad_request')
     const gb = b.storageLimitGb
     if (gb === null || gb === '') {

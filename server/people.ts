@@ -66,7 +66,7 @@ export function registerPeople(app: Hono<any>, { db, fail, visibleFor }: Deps) {
   )
 
   app.post('/api/spaces', async (c) => {
-    const b = await c.req.json().catch(() => ({}))
+    const b = await c.req.json<any>().catch(() => ({}))
     const name = typeof b.name === 'string' ? b.name.trim().slice(0, 100) : ''
     const key = typeof b.key === 'string' ? b.key.trim().toUpperCase().slice(0, 20) : ''
     const access = ACCESS.includes(b.defaultAccess) ? b.defaultAccess : 'edit'
@@ -97,7 +97,7 @@ export function registerPeople(app: Hono<any>, { db, fail, visibleFor }: Deps) {
 
   app.put('/api/spaces/:id/settings', async (c) => {
     if ((await spaceRole(c, sid(c))) !== 'admin') return fail(c, 403, 'space_admin_only')
-    const b = await c.req.json().catch(() => ({}))
+    const b = await c.req.json<any>().catch(() => ({}))
     const name = typeof b.name === 'string' ? b.name.trim().slice(0, 100) : ''
     if (!name || !ACCESS.includes(b.defaultAccess) || !Array.isArray(b.members) || b.members.length > 5000) return fail(c, 400, 'bad_request')
     const parsed = principals(b.members, 'role', ROLES)
@@ -132,7 +132,7 @@ export function registerPeople(app: Hono<any>, { db, fail, visibleFor }: Deps) {
       [!!role, space]))
   })
   app.post('/api/templates', async (c) => {
-    const b = await c.req.json().catch(() => ({}))
+    const b = await c.req.json<any>().catch(() => ({}))
     const name = typeof b.name === 'string' ? b.name.trim().slice(0, 100) : ''
     const icon = typeof b.icon === 'string' && b.icon.trim() ? [...b.icon.trim()].slice(0, 2).join('') : '📄'
     if (!name || !Number.isInteger(b.pageId)) return fail(c, 400, 'bad_request')
@@ -170,7 +170,7 @@ export function registerPeople(app: Hono<any>, { db, fail, visibleFor }: Deps) {
     return c.json({ ...g, members })
   })
   const saveGroup = async (c: Context<any>, groupId: number | null) => {
-    const b = await c.req.json().catch(() => ({}))
+    const b = await c.req.json<any>().catch(() => ({}))
     const name = typeof b.name === 'string' ? b.name.trim().slice(0, 100) : ''
     const members: number[] = Array.isArray(b.members) ? [...new Set<number>(b.members)] : []
     if (!name || !members.every(Number.isInteger)) return fail(c, 400, 'bad_group')
@@ -263,7 +263,7 @@ export function registerPeople(app: Hono<any>, { db, fail, visibleFor }: Deps) {
   app.get('/api/notifications', async (c) => c.json(await notifications(c, 40)))
   app.get('/api/notifications/count', async (c) => c.json({ unread: await unread(c) }))
   app.post('/api/notifications/read', async (c) => {
-    const b = await c.req.json().catch(() => ({}))
+    const b = await c.req.json<any>().catch(() => ({}))
     if (Array.isArray(b.ids) && b.ids.every(Number.isInteger))
       await db.query('UPDATE notifications SET read_at = now() WHERE user_id = $1 AND id = ANY($2::bigint[]) AND read_at IS NULL', [me(c).id, b.ids])
     else await db.query('UPDATE notifications SET read_at = now() WHERE user_id = $1 AND read_at IS NULL', [me(c).id])
@@ -272,7 +272,7 @@ export function registerPeople(app: Hono<any>, { db, fail, visibleFor }: Deps) {
   // An import runs in the browser and can outlast its dialog, so when it ends it leaves a note in its owner's own bell,
   // pointing at the first page it made (one they can open).
   app.post('/api/notifications/import', async (c) => {
-    const b = await c.req.json().catch(() => ({}))
+    const b = await c.req.json<any>().catch(() => ({}))
     const v = visibleFor(c)
     await db.query(
       `INSERT INTO notifications (user_id, kind, actor_id, page_id)

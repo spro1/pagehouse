@@ -768,12 +768,11 @@ test('live co-editing: JSON round-trips through Yjs; two editors merge and the r
   assert.deepEqual(yToDoc(yd), sample)
 
   const { serve } = await import('@hono/node-server')
-  const { default: WS } = await import('ws')
+  const { default: WS, WebSocketServer } = await import('ws')
   const { WebsocketProvider } = await import('y-websocket')
   const dir = mkdtempSync(join(tmpdir(), 'pagehouse-'))
   const live = createApp(db, dir)
-  const server = serve({ fetch: live.fetch, port: 0 })
-  live.injectWebSocket(server)
+  const server = serve({ fetch: live.fetch, port: 0, websocket: { server: new WebSocketServer({ noServer: true }) } })
   await new Promise((r) => server.once('listening', r))
   const port = (server.address() as any).port
   try {
@@ -814,8 +813,7 @@ test('live co-editing: JSON round-trips through Yjs; two editors merge and the r
     // Server restart: a fresh process resumes the stored state, so an editor still holding the old copy
     // reconnects and merges without duplicating anything.
     const restarted = createApp(db, dir)
-    const server2 = serve({ fetch: restarted.fetch, port: 0 })
-    restarted.injectWebSocket(server2)
+    const server2 = serve({ fetch: restarted.fetch, port: 0, websocket: { server: new WebSocketServer({ noServer: true }) } })
     await new Promise((r) => server2.once('listening', r))
     const port2 = (server2.address() as any).port
     try {
@@ -864,15 +862,14 @@ test('live co-editing: JSON round-trips through Yjs; two editors merge and the r
 test('co-editing across two app instances: edits and saves meet through Postgres', async () => {
   const Y = await import('yjs')
   const { serve } = await import('@hono/node-server')
-  const { default: WS } = await import('ws')
+  const { default: WS, WebSocketServer } = await import('ws')
   const { WebsocketProvider } = await import('y-websocket')
   const { startRelay } = await import('./cluster.ts')
   const { yToDoc } = await import('./collab.ts')
   const dir = mkdtempSync(join(tmpdir(), 'pagehouse-'))
   const nodes = await Promise.all([0, 1].map(async () => {
     const app = createApp(db, dir)
-    const server = serve({ fetch: app.fetch, port: 0 })
-    app.injectWebSocket(server)
+    const server = serve({ fetch: app.fetch, port: 0, websocket: { server: new WebSocketServer({ noServer: true }) } })
     await new Promise((r) => server.once('listening', r))
     return { app, server, port: (server.address() as any).port as number, stop: await startRelay(db, url, app.collab) }
   }))
