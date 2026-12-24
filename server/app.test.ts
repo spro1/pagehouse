@@ -11,7 +11,7 @@ import { createApp, hangulBigrams, setupToken } from './app.ts'
 import { pruneFiles } from './admin.ts'
 import { brandCss, brandHtml, contrastOnWhite, safeHref } from './html.ts'
 import { toMarkdown } from './markdown.ts'
-import { openDb } from './db.ts'
+import { openDb, pruneExpired } from './db.ts'
 import { syncGroups } from './sso.ts'
 
 // The tests stand behind one pretend proxy, so X-Forwarded-For names the caller.
@@ -27,6 +27,7 @@ const db = await openDb(url)
 after(() => db.end())
 const dataDir = mkdtempSync(join(tmpdir(), 'pagehouse-'))
 const app = createApp(db, dataDir)
+after(() => app.collab.stop())
 
 // A tiny client that keeps its own session cookie.
 function client() {
@@ -138,6 +139,7 @@ test('move, trash and restore, comments', async () => {
 
   // Cannot move a page under its own child.
   assert.equal((await a.call('POST', `/api/pages/${p1.id}/move`, { parentId: c1.id })).status, 400)
+  assert.equal((await a.call('POST', `/api/pages/${p1.id}/move`, { parentId: 'x' })).status, 400)
   await a.call('POST', `/api/pages/${p2.id}/move`, { parentId: p1.id, index: 0 })
   const kids = (await a.json('GET', `/api/spaces/${space.id}/pages`)).filter((p: any) => p.parentId === p1.id)
   assert.deepEqual(kids.map((p: any) => p.title), ['p2', 'c1'])
@@ -424,6 +426,11 @@ test('security: sign-in throttling, cross-site writes refused, inert attachments
   // Another address is not affected.
   const other = await app.request('/api/auth/login', { method: 'POST', headers: { ...ip, 'x-forwarded-for': '198.51.100.7' }, body: JSON.stringify({ email: 'bob@b.co', password: 'newpassword' }) })
   assert.equal(other.status, 200)
+  // The address typed is part of the throttle key, and only its first 200 characters: a long tail doesn't make a new key.
+  const long = (i: number) => app.request('/api/auth/login', { method: 'POST', headers: { ...ip, 'x-forwarded-for': '203.0.113.50' },
+    body: JSON.stringify({ email: `${'x'.repeat(200)}${i}@b.co`, password: 'wrong-password' }) })
+  for (let i = 0; i < 10; i++) assert.equal((await long(i)).status, 401)
+  assert.equal((await long(10)).status, 429)
 
   const a = client()
   await a.call('POST', '/api/auth/login', { email: 'a@b.co', password: 'password1' })
@@ -525,6 +532,11 @@ test('mentions and replies notify people who can see the page; home lists viewed
   const secret = await owner.json('POST', '/api/pages', { spaceId: hr.id, title: 'Secret' })
   await owner.json('PUT', `/api/pages/${secret.id}`, { title: 'Secret', version: 1, doc: { type: 'doc', content: [{ type: 'paragraph', content: [mention(out.id, 'outsider')] }] } })
   assert.ok(!(await outsider.json('GET', '/api/notifications')).items.some((i: any) => i.pageId === secret.id))
+  // The unread count leaves out what the list does: a notice about a page that was hidden afterwards.
+  const before = (await outsider.json('GET', '/api/notifications/count')).unread
+  await db.query(`INSERT INTO notifications (user_id, kind, page_id) VALUES ($1, 'mention', $2)`, [out.id, secret.id])
+  assert.equal((await outsider.json('GET', '/api/notifications/count')).unread, before)
+  await db.query('DELETE FROM notifications WHERE user_id = $1 AND page_id = $2', [out.id, secret.id])
 
   await insider.call('POST', '/api/notifications/read', {})
   assert.equal((await insider.json('GET', '/api/notifications/count')).unread, 0)
@@ -918,6 +930,9 @@ test('audit log: sign-ins (failed too), permission changes and deletions, admins
   const page = await x.json('POST', '/api/pages', { spaceId: space.id, title: 'Audited' })
   await x.call('PUT', `/api/pages/${page.id}/restrictions`, { entries: [] })
   await x.call('DELETE', `/api/pages/${page.id}`)
+  // Refused for not being signed in: nothing happened, so nothing is logged (anyone could fill the log otherwise).
+  assert.equal((await app.request(`/api/pages/${page.id}`, { method: 'DELETE' })).status, 401)
+  assert.equal((await db.query(`SELECT 1 FROM audit_log WHERE actor_id IS NULL AND action = 'page.delete'`)).rowCount, 0)
   const log = await x.json('GET', '/api/admin/audit')
   const [del, restr, ok, bad] = log
   assert.deepEqual([del.action, del.target.name, restr.action, ok.action, ok.ok, bad.action, bad.ok], ['page.delete', 'Audited', 'page.restrictions', 'auth.login', true, 'auth.login', false])
@@ -1079,8 +1094,19 @@ test('profile: name, photo; admin temporary password must be replaced; forgot ne
   const login = await eve.json('POST', '/api/auth/login', { email: 'eve@b.co', password })
   assert.equal(login.mustChangePassword, true)
   assert.equal((await eve.json('GET', '/api/me')).mustChangePassword, true)
+  // Until then the temporary password opens nothing else, whatever the client is.
+  const blocked = await eve.call('GET', '/api/spaces')
+  assert.equal(blocked.status, 403)
+  assert.equal((await blocked.json()).code, 'password_change_required')
   await eve.call('POST', '/api/me/password', { current: password, next: 'brand-new-pw' })
   assert.equal((await eve.json('GET', '/api/me')).mustChangePassword, false)
+  assert.equal((await eve.call('GET', '/api/spaces')).status, 200)
+  // An API token can't change the password: that takes the browser session, whose other sessions it ends.
+  const apiToken = (await eve.json('POST', '/api/me/tokens', { name: 'agent' })).token
+  const byToken = await app.request('/api/me/password', { method: 'POST',
+    headers: { authorization: `Bearer ${apiToken}`, 'content-type': 'application/json' }, body: JSON.stringify({ current: 'brand-new-pw', next: 'changed-by-token' }) })
+  assert.equal(byToken.status, 403)
+  assert.equal((await client().call('POST', '/api/auth/login', { email: 'eve@b.co', password: 'brand-new-pw' })).status, 200)
   assert.equal((await admin.call('POST', `/api/admin/users/${(await admin.json('GET', '/api/me')).id}/temp-password`, {})).status, 400)
   const bob = client()
   await bob.call('POST', '/api/auth/login', { email: 'bob@b.co', password: 'newpassword' })
@@ -1088,6 +1114,18 @@ test('profile: name, photo; admin temporary password must be replaced; forgot ne
   // Without mail, there's no self-service reset.
   assert.equal((await client().call('POST', '/api/auth/forgot', { email: 'eve@b.co' })).status, 404)
   assert.equal((await client().json('GET', '/api/auth/status')).mail, false)
+  // Nor with mail but no PUBLIC_URL: the link would be built from the Host header, which the caller writes.
+  process.env.SMTP_URL = 'smtp://localhost:1'
+  try {
+    assert.equal(process.env.PUBLIC_URL, undefined)
+    const forged = await app.request('/api/auth/forgot', { method: 'POST',
+      headers: { host: 'evil.example', 'content-type': 'application/json' }, body: JSON.stringify({ email: 'eve@b.co' }) })
+    assert.equal(forged.status, 404)
+    assert.equal((await db.query(`SELECT 1 FROM invites WHERE purpose = 'reset' AND user_id = $1 AND used_by IS NULL AND expires_at > now()`, [me.id])).rowCount, 0)
+    assert.equal((await client().json('GET', '/api/auth/status')).mail, false)
+  } finally {
+    delete process.env.SMTP_URL
+  }
 })
 
 test('security: moving out from under a restricted page and resolving threads need the right to', async () => {
@@ -1174,6 +1212,10 @@ test('MCP: personal token, tools act with the user’s own permissions', async (
   assert.match((await tool('search', { query: 'replaced' })).content[0].text, /Agent notes/)
   // A page the user can't see is an error result, not a leak.
   assert.equal((await tool('get_page', { id: 999999 })).isError, true)
+  // Markdown is parsed in one go on the only thread, so it has a size limit.
+  const big = await tool('create_page', { spaceId: space.id, title: 'Too big', markdown: 'a'.repeat(1_000_001) })
+  assert.equal(big.isError, true)
+  assert.match(big.content[0].text, /limited/)
   // Tokens can't create more tokens, and revoked tokens stop working.
   const viaToken = await app.request('/api/me/tokens', { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: '{"name":"x"}' })
   assert.equal(viaToken.status, 403)
@@ -1259,6 +1301,7 @@ test('webhooks: signed page and comment events, none for restricted pages; perso
     delete process.env.WEBHOOK_ALLOW
     await me.call('PATCH', '/api/me', { webhookUrl: '' })
     if (hookId) await admin.call('DELETE', `/api/admin/webhooks/${hookId}`)
+    assert.equal((await admin.call('DELETE', '/api/admin/webhooks/abc')).status, 404)
     rx.close()
   }
 })
@@ -1485,6 +1528,20 @@ test('two-syllable Korean search goes through the Hangul pair index, in pages an
     await plan.query('RESET enable_indexscan')
     plan.release()
   }
+})
+
+test('expired sessions and unused expired links are pruned; live and used ones stay', async () => {
+  const uid = (await db.query('SELECT id FROM users ORDER BY id LIMIT 1')).rows[0].id
+  await db.query(`INSERT INTO sessions VALUES ('prune-old', $1, now() - interval '1 hour'), ('prune-live', $1, now() + interval '1 hour')`, [uid])
+  await db.query(`INSERT INTO invites (token_hash, purpose, user_id, created_by, expires_at) VALUES
+    ('prune-old', 'reset', $1, $1, now() - interval '1 hour'), ('prune-live', 'reset', $1, $1, now() + interval '1 hour')`, [uid])
+  await db.query(`INSERT INTO invites (token_hash, purpose, user_id, created_by, expires_at, used_by) VALUES ('prune-used', 'reset', $1, $1, now() - interval '1 hour', $1)`, [uid])
+  await pruneExpired(db)
+  const left = async (table: string) => (await db.query(`SELECT token_hash FROM ${table} WHERE token_hash LIKE 'prune-%' ORDER BY 1`)).rows.map((r) => r.token_hash)
+  assert.deepEqual(await left('sessions'), ['prune-live'])
+  assert.deepEqual(await left('invites'), ['prune-live', 'prune-used'])
+  await db.query(`DELETE FROM sessions WHERE token_hash LIKE 'prune-%'`)
+  await db.query(`DELETE FROM invites WHERE token_hash LIKE 'prune-%'`)
 })
 
 test('sessions last a day unless SESSION_HOURS says otherwise', async () => {

@@ -1,7 +1,8 @@
 // Email for notifications. Off unless SMTP_URL is set. Every minute, unread notifications older than a few minutes
 // are sent as one email per person (reading them in the app first means no email at all).
 import nodemailer from 'nodemailer'
-import type { Db } from './db.ts'
+import { publicUrl, type Db } from './db.ts'
+import { escapeHtml as esc } from './html.ts'
 import { inc } from './metrics.ts'
 import { brandName } from './admin.ts'
 
@@ -22,7 +23,6 @@ export const TEXT = {
     footer: '설정에서 이메일 알림을 끌 수 있습니다.',
   },
 }
-const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!)
 
 export const mailEnabled = () => !!process.env.SMTP_URL
 
@@ -40,7 +40,7 @@ export async function sendMail(to: string, subject: string, text: string, from =
 export function startMailer(db: Db) {
   if (!process.env.SMTP_URL) return () => {}
   const transport = nodemailer.createTransport(process.env.SMTP_URL)
-  const base = process.env.PUBLIC_URL?.replace(/\/$/, '') ?? ''
+  const base = publicUrl() ?? ''
   let running = false
   const tick = async () => {
     if (running) return

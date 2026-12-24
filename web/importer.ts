@@ -11,7 +11,7 @@ import { Editor } from '@tiptap/core'
 import { Markdown } from '@tiptap/markdown'
 import { gunzipSync, unzipSync } from 'fflate'
 import { confluencePageId, exportedPageId } from './confluenceLinks.ts'
-import { livePages, parseCsv, planCsv } from './confluenceCsv.ts'
+import { livePages, makeEl, parseCsv, planCsv } from './confluenceCsv.ts'
 import { api } from './api.ts'
 import { extensions } from './editor/extensions.tsx'
 import { ALERT_TO_CALLOUT } from '../server/markdown.ts'
@@ -236,12 +236,7 @@ function fromHtml(html: string): { doc: Json; title: string | null; crumbs: stri
 
 /** Confluence macros that have an equivalent here become it; the rest keep their text. */
 function confluenceMacros(dom: Document, root: Element) {
-  const el = (tag: string, html = '', attrs: Record<string, string> = {}) => {
-    const e = dom.createElement(tag)
-    e.innerHTML = html
-    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v)
-    return e
-  }
+  const el = makeEl(dom)
   // Generated or interactive bits with nothing to keep.
   root.querySelectorAll('.toc-macro, .client-side-toc-macro, .plugin_pagetree, .recently-updated, .children-display').forEach((e) => e.remove())
   // Panels → info panel, with their title as a bold first line.

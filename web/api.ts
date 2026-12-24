@@ -24,6 +24,9 @@ export async function api<T = any>(path: string, opts: { method?: string; json?:
   if (!res.ok) {
     // The server sends a stable code plus an English message; show the code in the user's language.
     const key = `err.${data.code}`
+    // An admin set a temporary password while this tab was open: fetch the account again so the app asks for a new one.
+    if (data.code === 'password_change_required')
+      void api<User>('/api/me').then((u) => dispatchEvent(new CustomEvent('ph:me', { detail: u })), () => {})
     throw new ApiError(hasKey(key) ? t(key) : data.error ?? res.statusText, res.status, data.code)
   }
   return data

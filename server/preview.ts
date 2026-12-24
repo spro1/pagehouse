@@ -47,9 +47,20 @@ export function privateAddress(ip: string): boolean {
     (g[0] === 0x2002) /* 6to4 can wrap any IPv4 */
 }
 
-const allowed = (host: string) =>
-  (process.env.LINK_PREVIEW_ALLOW ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
+/** Whether `host` is in a comma-separated allow list ("jira.corp.local,.corp.local"; a leading dot covers subdomains). */
+export const hostAllowed = (list: string | undefined, host: string) =>
+  (list ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
     .some((a) => (a.startsWith('.') ? host.endsWith(a) || host === a.slice(1) : host === a))
+
+/** An http(s) URL without credentials, normalized, or null. */
+export function httpUrl(v: unknown): string | null {
+  try {
+    const u = new URL(String(v))
+    return /^https?:$/.test(u.protocol) && !u.username && !u.password && String(v).length <= 2000 ? u.toString() : null
+  } catch {
+    return null
+  }
+}
 
 /** A DNS lookup for http(s).request that refuses private addresses (unless `trusted`), checking every address returned. */
 export const guardedLookup = (trusted: boolean) =>
@@ -64,7 +75,7 @@ export const guardedLookup = (trusted: boolean) =>
 function get(url: URL, redirects = 3): Promise<{ html: string; url: URL }> {
   return new Promise((resolve, reject) => {
     const lib = url.protocol === 'https:' ? https : http
-    const trusted = allowed(url.hostname.toLowerCase())
+    const trusted = hostAllowed(process.env.LINK_PREVIEW_ALLOW, url.hostname.toLowerCase())
     // IP literals skip the DNS lookup below, so check them here.
     const literal = url.hostname.replace(/^\[|\]$/g, '')
     if (isIP(literal) && !trusted && privateAddress(literal)) return reject(new Error('private address'))
@@ -132,13 +143,9 @@ export function parsePreview(html: string, url: URL): Preview {
 export function registerPreview(app: Hono<any>, fail: (c: Context, status: 400 | 404, code: string) => Response) {
   app.get('/api/link-preview', async (c) => {
     if (process.env.LINK_PREVIEW === '0') return fail(c, 404, 'preview_unavailable')
-    let url: URL
-    try {
-      url = new URL(c.req.query('url') ?? '')
-      if (!/^https?:$/.test(url.protocol) || url.username || url.password) throw 0
-    } catch {
-      return fail(c, 400, 'bad_request')
-    }
+    const checked = httpUrl(c.req.query('url') ?? '')
+    if (!checked) return fail(c, 400, 'bad_request')
+    const url = new URL(checked)
     const key = url.toString()
     const hit = cache.get(key)
     if (hit && Date.now() - hit.at < 3600_000) return hit.p ? c.json(hit.p) : fail(c, 404, 'preview_unavailable')

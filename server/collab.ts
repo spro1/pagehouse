@@ -19,6 +19,8 @@ export type CollabDeps = {
   load: (pageId: number) => Promise<{ title: string; doc: Json; version: number; ydoc: Buffer | null } | null>
   /** Stores the room's Yjs state. With `claim`, only if none is stored, returning whether it was (first instance wins). */
   storeState: (pageId: number, state: Uint8Array | null, claim?: boolean) => Promise<boolean>
+  /** What this person may do with the page now; null once they can't open it (or are disabled). */
+  access: (pageId: number, userId: number) => Promise<'edit' | 'view' | null>
   /** Returns false when the page is gone; the room then stops saving. */
   save: (pageId: number, userId: number, title: string, doc: Json, checkpoint: boolean) => Promise<{ version: number; updatedAt: Date; updatedBy: string } | null>
 }
@@ -34,6 +36,7 @@ export type Relay = {
 }
 const QUIET_MS = 1500
 const MAX_WAIT_MS = 10_000
+const RECHECK_MS = 30_000
 
 // ---------- ProseMirror JSON <-> Y.XmlFragment (the layout y-prosemirror / Tiptap Collaboration use) ----------
 function fill(parent: Y.XmlFragment | Y.XmlElement, nodes: Json[] = []) {
@@ -104,6 +107,19 @@ export function createCollab(deps: CollabDeps) {
     } catch {}
   }
   const broadcast = (room: Room, m: Uint8Array) => room.conns.forEach((_, ws) => send(ws, m))
+
+  // Access is decided when a connection opens. A page restricted since, a space left or an account disabled must
+  // stop the stream too, so every open connection is asked again every half minute.
+  const recheck = setInterval(() => {
+    for (const [pageId, r] of rooms)
+      for (const [ws, conn] of r.conns)
+        void deps.access(pageId, conn.userId).then((a) => {
+          // Gone, or edit taken away: the client reloads into what it may still do (its typing would be dropped unseen).
+          if (!a || (conn.canEdit && a !== 'edit')) ws.close(4403, 'access changed')
+          else conn.canEdit = a === 'edit'
+        }, () => {})
+  }, RECHECK_MS)
+  recheck.unref()
 
   function room(pageId: number) {
     let r = rooms.get(pageId)
@@ -226,7 +242,7 @@ export function createCollab(deps: CollabDeps) {
               const kind = decoding.readVarUint(d)
               if (kind === SYNC) {
                 // Read-only members may ask for the document (step 1) but their changes (step 2, updates) are dropped.
-                if (!canEdit && decoding.peekVarUint(d) !== sync.messageYjsSyncStep1) return
+                if (!r.conns.get(ws)?.canEdit && decoding.peekVarUint(d) !== sync.messageYjsSyncStep1) return
                 const e = encoding.createEncoder()
                 encoding.writeVarUint(e, SYNC)
                 sync.readSyncMessage(d, e, r.doc, ws)
@@ -289,6 +305,8 @@ export function createCollab(deps: CollabDeps) {
     flush: (pageId: number) => (rooms.has(pageId) ? persist(pageId, rooms.get(pageId)!) : Promise.resolve()),
     /** Saves every open room; used on shutdown. */
     flushAll: () => Promise.all([...rooms].map(([id, r]) => persist(id, r))),
+    /** Ends the periodic access check; used on shutdown. */
+    stop: () => clearInterval(recheck),
     rooms,
   }
 }

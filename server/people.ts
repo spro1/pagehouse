@@ -1,6 +1,6 @@
 // Spaces and their members, the home dashboard, @mentions and notifications.
 import type { Hono, Context } from 'hono'
-import { tx, type Db } from './db.ts'
+import { queries, tx, type Db } from './db.ts'
 
 type User = { id: number; email: string; name: string; role: string }
 type Deps = {
@@ -23,9 +23,27 @@ export function mentionedInDoc(node: any, out = new Set<number>()): Set<number> 
 /** Comments store mentions as <@123>. */
 export const mentionedInText = (s: string) => new Set([...s.matchAll(/<@(\d+)>/g)].map((m) => Number(m[1])))
 
+/** A list of { userId | groupId, [field] } as two maps (space members with a role, page restrictions with a level),
+ *  or null when an entry is malformed. */
+export function principals<T extends string>(list: any[], field: 'role' | 'level', allowed: readonly T[]) {
+  const users = new Map<number, T>()
+  const groups = new Map<number, T>()
+  for (const e of list) {
+    if (!allowed.includes(e?.[field]) || Number.isInteger(e?.userId) === Number.isInteger(e?.groupId)) return null
+    if (e.groupId) groups.set(e.groupId, e[field])
+    else users.set(e.userId, e[field])
+  }
+  return { users, groups }
+}
+/** The error code if any of these users or groups doesn't exist. */
+export async function missingPrincipal(db: Pick<Db, 'query'>, userIds: number[], groupIds: number[]) {
+  if (userIds.length && (await db.query('SELECT id FROM users WHERE id = ANY($1::bigint[])', [userIds])).rowCount !== userIds.length) return 'user_not_found'
+  if (groupIds.length && (await db.query('SELECT id FROM groups WHERE id = ANY($1::bigint[])', [groupIds])).rowCount !== groupIds.length) return 'group_not_found'
+  return null
+}
+
 export function registerPeople(app: Hono<any>, { db, fail, visibleFor }: Deps) {
-  const one = async (sql: string, params: unknown[] = []) => (await db.query(sql, params)).rows[0]
-  const all = async (sql: string, params: unknown[] = []) => (await db.query(sql, params)).rows
+  const { one, all } = queries(db)
   const me = (c: Context<any>) => c.get('user') as User
   const sid = (c: Context) => (/^\d+$/.test(c.req.param('id') ?? '') ? Number(c.req.param('id')) : 0)
 
@@ -82,19 +100,15 @@ export function registerPeople(app: Hono<any>, { db, fail, visibleFor }: Deps) {
     const b = await c.req.json().catch(() => ({}))
     const name = typeof b.name === 'string' ? b.name.trim().slice(0, 100) : ''
     if (!name || !ACCESS.includes(b.defaultAccess) || !Array.isArray(b.members) || b.members.length > 5000) return fail(c, 400, 'bad_request')
-    const members = new Map<number, string>()
-    const groups = new Map<number, string>()
-    for (const m of b.members) {
-      if (!ROLES.includes(m?.role) || Number.isInteger(m?.userId) === Number.isInteger(m?.groupId)) return fail(c, 400, 'bad_request')
-      if (m.groupId) groups.set(m.groupId, m.role)
-      else members.set(m.userId, m.role)
-    }
+    const parsed = principals(b.members, 'role', ROLES)
+    if (!parsed) return fail(c, 400, 'bad_request')
+    const { users: members, groups } = parsed
     // Whoever saves keeps managing the space (site admins can always reach it anyway).
     if (me(c).role !== 'admin') members.set(me(c).id, 'admin')
     const ids = [...members.keys()]
     const gids = [...groups.keys()]
-    if (ids.length && (await all('SELECT id FROM users WHERE id = ANY($1::bigint[])', [ids])).length !== ids.length) return fail(c, 400, 'user_not_found')
-    if (gids.length && (await all('SELECT id FROM groups WHERE id = ANY($1::bigint[])', [gids])).length !== gids.length) return fail(c, 400, 'group_not_found')
+    const missing = await missingPrincipal(db, ids, gids)
+    if (missing) return fail(c, 400, missing)
     await tx(db, async (q) => {
       await q.query('UPDATE spaces SET name = $1, default_access = $2 WHERE id = $3', [name, b.defaultAccess, sid(c)])
       await q.query('DELETE FROM space_members WHERE space_id = $1', [sid(c)])
@@ -236,13 +250,18 @@ export function registerPeople(app: Hono<any>, { db, fail, visibleFor }: Deps) {
        ORDER BY n.id DESC LIMIT ${limit}`,
       [me(c).id, ...v.params],
     )
-    const unread = (await one('SELECT count(*)::int AS n FROM notifications WHERE user_id = $1 AND read_at IS NULL', [me(c).id])).n
-    return { unread, items }
+    return { unread: await unread(c), items }
+  }
+  // Counts what the list shows: not notices about pages since trashed or hidden, or comments since deleted.
+  async function unread(c: Context<any>): Promise<number> {
+    const v = visibleFor(c)
+    return (await one(
+      `SELECT count(*)::int AS n FROM notifications n JOIN pages p ON p.id = n.page_id LEFT JOIN comments cm ON cm.id = n.comment_id
+       WHERE n.user_id = $1 AND n.read_at IS NULL AND p.deleted_at IS NULL AND (cm.id IS NULL OR cm.deleted_at IS NULL) AND ${v.sql('p', 2)}`,
+      [me(c).id, ...v.params])).n
   }
   app.get('/api/notifications', async (c) => c.json(await notifications(c, 40)))
-  app.get('/api/notifications/count', async (c) =>
-    c.json(await one('SELECT count(*)::int AS unread FROM notifications WHERE user_id = $1 AND read_at IS NULL', [me(c).id])),
-  )
+  app.get('/api/notifications/count', async (c) => c.json({ unread: await unread(c) }))
   app.post('/api/notifications/read', async (c) => {
     const b = await c.req.json().catch(() => ({}))
     if (Array.isArray(b.ids) && b.ids.every(Number.isInteger))

@@ -4,7 +4,8 @@
 import type { Context, Hono } from 'hono'
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie'
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
-import { tx, type Db } from './db.ts'
+import { publicUrl, tx, type Db } from './db.ts'
+import { httpUrl } from './preview.ts'
 
 export type OidcConfig = {
   issuer: string; clientId: string; clientSecret: string; label: string
@@ -90,7 +91,7 @@ export function ssoSource(db: Db) {
       if (cache && Date.now() - cache.at < 30_000) return cache.cfg
       const s = await fromDb()
       const cfg = s?.enabled && s.issuer && s.clientId
-        ? { ...s, issuer: s.issuer.replace(/\/$/, ''), label: s.label || 'SSO', groupsClaim: s.groupsClaim || 'groups', adminGroup: s.adminGroup ?? '', publicUrl: process.env.PUBLIC_URL?.replace(/\/$/, '') }
+        ? { ...s, issuer: s.issuer.replace(/\/$/, ''), label: s.label || 'SSO', groupsClaim: s.groupsClaim || 'groups', adminGroup: s.adminGroup ?? '', publicUrl: publicUrl() }
         : null
       cache = { at: Date.now(), cfg }
       return cfg
@@ -264,24 +265,17 @@ export function registerSsoAdmin(app: Hono<any>, source: SsoSource) {
       issuer: s?.issuer ?? '', clientId: s?.clientId ?? '', hasSecret: !!s?.clientSecret,
       label: s?.label ?? '', autoCreate: s?.autoCreate ?? true, trustEmail: s?.trustEmail ?? false, passwordLogin: s?.passwordLogin ?? true,
       groupsClaim: s?.groupsClaim || 'groups', adminGroup: s?.adminGroup ?? '',
-      redirectUri: redirectUri(c, { publicUrl: process.env.PUBLIC_URL?.replace(/\/$/, '') }),
+      redirectUri: redirectUri(c, { publicUrl: publicUrl() }),
       encrypted: !!process.env.SECRET_KEY,
     }
   }
-  const httpUrl = (v: unknown) => {
-    try {
-      const u = new URL(String(v))
-      return /^https?:$/.test(u.protocol) && !u.username && !u.password ? u.toString().replace(/\/$/, '') : null
-    } catch {
-      return null
-    }
-  }
+  const issuerUrl = (v: unknown) => httpUrl(v)?.replace(/\/$/, '') ?? null
   app.get('/api/admin/sso', async (c) => c.json(await view(c)))
   app.put('/api/admin/sso', async (c) => {
     if (source.env()) return c.json({ error: 'SSO is set by environment variables.', code: 'sso_env' }, 409)
     const b = await c.req.json().catch(() => ({}))
     const old = await source.stored()
-    const issuer = b.issuer ? httpUrl(b.issuer) : ''
+    const issuer = b.issuer ? issuerUrl(b.issuer) : ''
     if (issuer === null) return c.json({ error: 'The issuer must be an http(s) URL.', code: 'sso_issuer' }, 400)
     const s: SsoSettings = {
       enabled: b.enabled === true,
@@ -308,7 +302,7 @@ export function registerSsoAdmin(app: Hono<any>, source: SsoSource) {
   // Checks an issuer before saving: admins only, and only http(s) URLs.
   app.post('/api/admin/sso/test', async (c) => {
     const b = await c.req.json().catch(() => ({}))
-    const issuer = httpUrl(b.issuer)
+    const issuer = issuerUrl(b.issuer)
     if (!issuer) return c.json({ ok: false, error: 'The issuer must be an http(s) URL.' })
     discoveries.delete(issuer)
     try {

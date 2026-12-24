@@ -119,12 +119,7 @@ export function storageToHtml(src: string, ctx: Ctx): string {
   const all = (el: Element | Document, tag: string) => [...el.getElementsByTagName(tag)]
   const kids = (el: Element, tag: string) => [...el.children].filter((c) => c.tagName.toLowerCase() === tag)
   const param = (m: Element, name: string) => kids(m, 'ac:parameter').find((p) => p.getAttribute('ac:name') === name)
-  const make = (tag: string, html = '', attrs: Record<string, string> = {}) => {
-    const e = dom.createElement(tag)
-    e.innerHTML = html
-    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v)
-    return e
-  }
+  const make = makeEl(dom)
   const file = (name: string | null | undefined) => {
     if (!name) return undefined
     const path = ctx.files.get(name)
@@ -244,4 +239,12 @@ export function storageToHtml(src: string, ctx: Ctx): string {
     else if (tag.startsWith('ac:')) e.replaceWith(...e.childNodes)
   }
   return root.innerHTML
+}
+
+/** An element builder for a parsed (inert) document: make(tag, innerHTML, attributes). */
+export const makeEl = (dom: Document) => (tag: string, html = '', attrs: Record<string, string> = {}) => {
+  const e = dom.createElement(tag)
+  e.innerHTML = html
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v)
+  return e
 }
