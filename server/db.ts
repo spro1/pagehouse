@@ -6,6 +6,24 @@ import { join } from 'node:path'
 pg.types.setTypeParser(20, Number)
 
 export type Db = pg.Pool
+
+/** PUBLIC_URL without a trailing slash: the address people use, for links in mail, webhooks and sign-on redirects. */
+export const publicUrl = () => process.env.PUBLIC_URL?.replace(/\/$/, '')
+
+/** First row / all rows of a query. */
+export const queries = (db: Pick<Db, 'query'>) => ({
+  one: async (sql: string, params: unknown[] = []) => (await db.query(sql, params)).rows[0],
+  all: async (sql: string, params: unknown[] = []) => (await db.query(sql, params)).rows,
+})
+
+/** `WITH RECURSIVE` body: a page (depth 0) and every page above it, as name(id, parent_id, title, depth). */
+export const pathCte = (name: string, start = '$1') =>
+  `${name}(id, parent_id, title, depth) AS (SELECT id, parent_id, title, 0 FROM pages WHERE id = ${start}
+     UNION ALL SELECT x.id, x.parent_id, x.title, ${name}.depth + 1 FROM pages x JOIN ${name} ON x.id = ${name}.parent_id)`
+
+/** Drops expired sign-ins and links nobody used in time: no query accepts either any more. */
+export const pruneExpired = (db: Pick<Db, 'query'>) =>
+  db.query('DELETE FROM sessions WHERE expires_at < now(); DELETE FROM invites WHERE used_by IS NULL AND expires_at < now()')
 const MIGRATIONS = join(import.meta.dirname, 'migrations')
 
 export async function openDb(url: string) {
@@ -99,7 +117,7 @@ async function shareAccounts(c: pg.Client, schema: string) {
   await c.query('CREATE TABLE IF NOT EXISTS accounts.settings (key TEXT PRIMARY KEY, value JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())')
   await c.query(`INSERT INTO accounts.settings SELECT key, value, updated_at FROM ${schema}.settings WHERE key = 'sso' ON CONFLICT DO NOTHING`)
   await c.query(`DELETE FROM ${schema}.settings WHERE key = 'sso'`)
-  const url = process.env.PUBLIC_URL?.replace(/\/$/, '')
+  const url = publicUrl()
   if (url) await c.query(`INSERT INTO accounts.settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, [`url:${PRODUCT}`, JSON.stringify(url)])
 }
 

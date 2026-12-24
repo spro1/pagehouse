@@ -3,6 +3,7 @@
 // the user's permissions, restrictions and history — nothing here bypasses them.
 import type { Context, Hono } from 'hono'
 import { fromMarkdown, toMarkdown } from './markdown.ts'
+import { publicUrl } from './db.ts'
 
 const VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05']
 const str = { type: 'string' } as const
@@ -78,7 +79,13 @@ async function runTool(app: Hono<any>, c: Context, name: string, a: Record<strin
     if (!Number.isInteger(v)) throw new Error(`${field} must be an integer`)
     return v as number
   }
-  const base = process.env.PUBLIC_URL?.replace(/\/$/, '')
+  const base = publicUrl()
+  // The Markdown parser runs in one go on the server's only thread: a megabyte is far beyond any page an agent writes.
+  const markdown = (v: unknown) => {
+    const s = String(v ?? '')
+    if (s.length > 1_000_000) throw new Error('markdown is limited to 1,000,000 characters')
+    return fromMarkdown(s)
+  }
   switch (name) {
     case 'list_spaces': {
       const spaces = await call('GET', '/api/spaces')
@@ -113,7 +120,7 @@ async function runTool(app: Hono<any>, c: Context, name: string, a: Record<strin
       return `${head.join('\n')}\n\n${toMarkdown(p.title, p.doc)}`
     }
     case 'create_page': {
-      const doc = fromMarkdown(String(a.markdown ?? ''))
+      const doc = markdown(a.markdown)
       const p = await call('POST', '/api/pages', { spaceId: num(a.spaceId, 'spaceId'), parentId: a.parentId ?? null, title: String(a.title ?? ''), doc })
       return `Created page ${p.id}: ${p.title}${base ? ` (${base}/#/p/${p.id})` : ''}`
     }
@@ -121,7 +128,7 @@ async function runTool(app: Hono<any>, c: Context, name: string, a: Record<strin
       const id = num(a.id, 'id')
       const cur = await call('GET', `/api/pages/${id}`)
       const title = typeof a.title === 'string' && a.title.trim() ? a.title : cur.title
-      const doc = typeof a.markdown === 'string' ? fromMarkdown(a.markdown) : cur.doc
+      const doc = typeof a.markdown === 'string' ? markdown(a.markdown) : cur.doc
       const r = await call('PUT', `/api/pages/${id}`, { title, doc, version: cur.version, checkpoint: true })
       return `Updated page ${id} (version ${r.version}). The previous version is in the page history.`
     }

@@ -4,7 +4,7 @@ import { serveStatic } from '@hono/node-server/serve-static'
 import { compress } from 'hono/compress'
 import type { Context } from 'hono'
 import { createApp, setupToken } from './app.ts'
-import { openDb } from './db.ts'
+import { openDb, pruneExpired } from './db.ts'
 import { branding, startFileSweep } from './admin.ts'
 import { join } from 'node:path'
 import { brandHtml } from './html.ts'
@@ -24,6 +24,10 @@ startFileSweep(db, join(dataDir, 'files'))
 startMailer(db)
 startPersonalHooks(db)
 app.webhooks.start()
+// Expired sign-ins and unused links are of no use to anyone: drop them at start and daily.
+const prune = () => pruneExpired(db).catch((e) => console.error('pruning sessions:', e.message))
+void prune()
+setInterval(prune, 86400_000).unref()
 const setup = await setupToken(db)
 if (setup) console.log(process.env.SETUP_TOKEN ? 'No account yet. Create the administrator with SETUP_TOKEN from the environment.'
   : `No account yet. Create the administrator with this setup token: ${setup}`)
@@ -59,6 +63,7 @@ const server = serve({ fetch: app.fetch, port, websocket: { server: new WebSocke
 for (const sig of ['SIGTERM', 'SIGINT'] as const)
   process.on(sig, () => {
     // Live editing rooms save what they hold before the process goes.
+    app.collab.stop()
     void app.collab.flushAll().finally(() => server.close(() => process.exit(0)))
     setTimeout(() => process.exit(0), 10_000).unref()
   })

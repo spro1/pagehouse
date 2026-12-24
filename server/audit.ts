@@ -44,7 +44,7 @@ const RULES: [string, RegExp, string, boolean][] = [
 ]
 export const AUDIT_ACTIONS = RULES.map((r) => r[2])
 
-const sha256 = (s: string) => createHash('sha256').update(s).digest('hex')
+export const sha256 = (v: string | Buffer) => createHash('sha256').update(v).digest('hex')
 
 export function auditMiddleware(db: Db, clientIp: (c: Context) => string): MiddlewareHandler {
   return async (c, next) => {
@@ -60,6 +60,8 @@ export function auditMiddleware(db: Db, clientIp: (c: Context) => string): Middl
     let actor: number | null = (c.get('user') as { id: number } | undefined)?.id ?? null
     const sid = c.res.headers.getSetCookie().find((h) => h.startsWith('sid='))?.slice(4).split(';')[0]
     if (!actor && sid) actor = (await db.query('SELECT user_id FROM sessions WHERE token_hash = $1', [sha256(sid)])).rows[0]?.user_id ?? null
+    // Not signed in and not a sign-in attempt: nothing happened, and anyone could fill the log this way.
+    if (!actor && !c.req.path.startsWith('/api/auth/')) return
     const detail: Record<string, unknown> = {}
     if (keepBody && json) detail.body = json
     if (action === 'auth.login' && json) detail.email = String(json.email ?? '').slice(0, 200)

@@ -1,27 +1,27 @@
 import { Hono, type Context } from 'hono'
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie'
 import { bodyLimit } from 'hono/body-limit'
-import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
+import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
 import { createReadStream, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
 import { Readable } from 'node:stream'
 import { compress } from 'hono/compress'
 import { secureHeaders } from 'hono/secure-headers'
 import { join } from 'node:path'
-import { tx, type Db } from './db.ts'
+import { pathCte, publicUrl, queries, tx, type Db } from './db.ts'
 import { branding as readBranding, brandName, metricsText, pruneFiles, registerAdmin, saveBranding, uploadAllowed } from './admin.ts'
 import { registerExport } from './export.ts'
 import { cleanLinks, isColor } from './html.ts'
 import { registerSso, registerSsoAdmin, ssoLogoutUrl, ssoSource } from './sso.ts'
 import { createCollab } from './collab.ts'
 import { relayDownSince } from './cluster.ts'
-import { auditMiddleware, registerAudit } from './audit.ts'
-import { createWebhooks, httpUrl } from './webhooks.ts'
+import { auditMiddleware, registerAudit, sha256 } from './audit.ts'
+import { createWebhooks } from './webhooks.ts'
 import { metricsMiddleware, onServerError } from './metrics.ts'
 import { mailEnabled, sendMail } from './mail.ts'
 import { registerMcp } from './mcp.ts'
-import { registerPreview } from './preview.ts'
+import { httpUrl, registerPreview } from './preview.ts'
 import { upgradeWebSocket } from '@hono/node-server'
-import { mentionedInDoc, mentionedInText, notify, registerPeople } from './people.ts'
+import { mentionedInDoc, mentionedInText, missingPrincipal, notify, principals, registerPeople } from './people.ts'
 
 type User = { id: number; email: string; name: string; role: string; locale: string | null; theme: string | null }
 const LOCALES = ['en', 'ko']
@@ -46,6 +46,7 @@ const ERRORS = {
   password_short: 'Passwords need at least 8 characters.',
   reset_invalid: 'This reset link has expired or was already used.',
   login_required: 'Sign in required.',
+  password_change_required: 'Choose a new password first.',
   admin_only: 'Administrators only.',
   wrong_password: 'The current password is wrong.',
   cannot_change_self: 'You cannot change your own role or status.',
@@ -83,8 +84,6 @@ const ERRORS = {
 type ErrorCode = keyof typeof ERRORS
 const fail = (c: Context, status: 400 | 401 | 403 | 404 | 409 | 413 | 429, code: string) =>
   c.json({ error: ERRORS[code as ErrorCode] ?? code, code }, status)
-
-const sha256 = (v: string | Buffer) => createHash('sha256').update(v).digest('hex')
 
 /** The token that creating the first account needs: SETUP_TOKEN, else one made on first start (kept in settings so every
  *  instance prints the same). Stored as is: it only lives until the admin exists, and whoever can read the database
@@ -156,8 +155,7 @@ export function createApp(db: Db, dataDir: string) {
   const filesDir = join(dataDir, 'files')
   mkdirSync(filesDir, { recursive: true })
   const app = new Hono<Env>()
-  const one = async (sql: string, params: unknown[] = []) => (await db.query(sql, params)).rows[0]
-  const all = async (sql: string, params: unknown[] = []) => (await db.query(sql, params)).rows
+  const { one, all } = queries(db)
   const str = (v: unknown, max: number) => (typeof v === 'string' && v.trim() && v.length <= max ? v.trim() : null)
   const id = (c: Context) => (/^\d+$/.test(c.req.param('id') ?? '') ? Number(c.req.param('id')) : 0)
 
@@ -272,6 +270,10 @@ export function createApp(db: Db, dataDir: string) {
   const hooks = createWebhooks(db)
   registerSso(app, db, sso, startSession)
 
+  // "Forgot your password?" mails a link, and a link needs an address nobody but the operator chose: the request's
+  // own Host header is the caller's to write.
+  const resetByMail = () => mailEnabled() && !!publicUrl()
+
   const liveInvite = (token: unknown) =>
     typeof token === 'string' && token
       ? one('SELECT purpose FROM invites WHERE token_hash = $1 AND used_by IS NULL AND expires_at > now()', [sha256(token)])
@@ -283,7 +285,7 @@ export function createApp(db: Db, dataDir: string) {
       signupOpen: process.env.ALLOW_SIGNUP === '1',
       sso: (await sso.current())?.label ?? null,
       passwordLogin: (await sso.current())?.passwordLogin ?? true,
-      mail: mailEnabled(),
+      mail: resetByMail(),
       link: (await liveInvite(c.req.query('token')))?.purpose ?? null,
     }),
   )
@@ -331,7 +333,7 @@ export function createApp(db: Db, dataDir: string) {
 
   app.post('/api/auth/login', async (c) => {
     const b = await c.req.json<any>().catch(() => ({}))
-    const email = String(b.email ?? '').toLowerCase()
+    const email = String(b.email ?? '').slice(0, 200).toLowerCase() // also a throttle key: keep it short
     if (throttled(c, email)) return tooMany(c)
     // With SSO and PASSWORD_LOGIN=0 only admins may still use a password (a way back in if the provider is down).
     const row = await one('SELECT * FROM users WHERE email = $1', [email])
@@ -373,21 +375,20 @@ export function createApp(db: Db, dataDir: string) {
   // Forgot password: with mail set up, a one-hour reset link goes to the address. The answer is the same whether
   // or not the address has an account, so this can't be used to find out who does.
   app.post('/api/auth/forgot', async (c) => {
-    if (!mailEnabled()) return fail(c, 404, 'mail_off')
+    if (!resetByMail()) return fail(c, 404, 'mail_off')
     const b = await c.req.json<any>().catch(() => ({}))
-    const email = String(b.email ?? '').trim().toLowerCase()
+    const email = String(b.email ?? '').trim().slice(0, 200).toLowerCase()
     if (throttled(c, `forgot:${email}`)) return tooMany(c)
     failed(c, `forgot:${email}`) // every request counts toward the limit, so nobody gets flooded with mail
     const u = email && (await one('SELECT id, locale FROM users WHERE email = $1 AND disabled_at IS NULL', [email]))
     if (u) {
       const token = randomBytes(24).toString('hex')
       await db.query(`INSERT INTO invites (token_hash, purpose, user_id, created_by, expires_at) VALUES ($1, 'reset', $2, $2, now() + interval '1 hour')`, [sha256(token), u.id])
-      const base = process.env.PUBLIC_URL?.replace(/\/$/, '') || new URL(c.req.url).origin
       const ko = u.locale === 'ko'
       const brand = await brandName(db)
       await sendMail(email, ko ? `[${brand}] 비밀번호 재설정` : `[${brand}] Reset your password`,
         (ko ? '아래 링크에서 새 비밀번호를 정하세요. 링크는 1시간 동안 한 번만 쓸 수 있습니다.\n\n' : 'Choose a new password at the link below. It works once, for one hour.\n\n') +
-        `${base}/#/reset/${token}\n\n` + (ko ? '요청하지 않았다면 이 메일은 무시하세요.' : 'If you didn’t ask for this, ignore this email.'),
+        `${publicUrl()}/#/reset/${token}\n\n` + (ko ? '요청하지 않았다면 이 메일은 무시하세요.' : 'If you didn’t ask for this, ignore this email.'),
         brand,
       ).catch((e) => console.error('forgot-password mail failed:', e.message))
     }
@@ -435,6 +436,8 @@ export function createApp(db: Db, dataDir: string) {
       hasAdmin = !!(await one(`SELECT 1 FROM users WHERE role = 'admin' AND disabled_at IS NULL`))
     }
     c.set('user', user)
+    // A temporary password from an admin opens nothing but the way to replace it.
+    if (user.mustChangePassword && c.req.path !== '/api/me' && c.req.path !== '/api/me/password') return fail(c, 403, 'password_change_required')
     if (c.req.path.startsWith('/api/admin/') && user.role !== 'admin') return fail(c, 403, 'admin_only')
     return next()
   })
@@ -453,6 +456,15 @@ export function createApp(db: Db, dataDir: string) {
     return hash
   }
   const dropIfUnused = (ref: string | null | undefined) => pruneFiles(db, filesDir, [ref])
+  /** Answers with a stored image; `ref` is "<hash>:<mime>" as avatars and the logo are kept. */
+  const sendStored = (c: Context, ref: string, cache: string) => {
+    const [hash, mime] = ref.split(':')
+    const path = join(filesDir, hash)
+    if (!existsSync(path)) return c.body(null, 404)
+    const etag = `"${hash}"`
+    if (c.req.header('if-none-match') === etag) return c.body(null, 304)
+    return c.body(readFileSync(path), 200, { 'Content-Type': mime, ETag: etag, 'Cache-Control': cache })
+  }
   const avatarOf = async (userId: number) => (await one('SELECT avatar FROM users WHERE id = $1', [userId]))?.avatar as string | null
 
   // Profile photo: the browser sends a small square image (it resizes before uploading).
@@ -477,12 +489,7 @@ export function createApp(db: Db, dataDir: string) {
     const a = (await one('SELECT avatar FROM users WHERE id = $1', [id(c)]))?.avatar as string | undefined
     // Cached briefly either way, so lists of people don't ask again on every render.
     if (!a) return c.body(null, 404, { 'Cache-Control': 'private, max-age=300' })
-    const [hash, mime] = a.split(':')
-    const path = join(filesDir, hash)
-    if (!existsSync(path)) return c.body(null, 404)
-    const etag = `"${hash}"`
-    if (c.req.header('if-none-match') === etag) return c.body(null, 304)
-    return c.body(readFileSync(path), 200, { 'Content-Type': mime, ETag: etag, 'Cache-Control': 'private, max-age=300' })
+    return sendStored(c, a, 'private, max-age=300')
   })
 
   // Branding: the name (browser tab title) and logo (also the favicon) an admin sets after installing.
@@ -496,11 +503,8 @@ export function createApp(db: Db, dataDir: string) {
   app.get('/api/auth/branding/logo', async (c) => {
     const logo = (await branding()).logo
     if (!logo) return c.body(null, 404)
-    const [hash, mime] = logo.split(':')
-    const path = join(filesDir, hash)
-    if (!existsSync(path)) return c.body(null, 404)
     // The client asks with ?v=<hash>, so a new logo is a new URL.
-    return c.body(readFileSync(path), 200, { 'Content-Type': mime, 'Cache-Control': 'public, max-age=31536000, immutable' })
+    return sendStored(c, logo, 'public, max-age=31536000, immutable')
   })
   app.put('/api/admin/branding', async (c) => {
     const b = await c.req.json<any>().catch(() => ({}))
@@ -576,6 +580,9 @@ export function createApp(db: Db, dataDir: string) {
   })
 
   app.post('/api/me/password', async (c) => {
+    // Like minting tokens: only a signed-in browser session, whose other sessions are then signed out.
+    const sid = getCookie(c, 'sid')
+    if (!sid) return fail(c, 403, 'login_required')
     const b = await c.req.json<any>().catch(() => ({}))
     const user = c.get('user')
     const row = await one('SELECT password_hash FROM users WHERE id = $1', [user.id])
@@ -587,7 +594,7 @@ export function createApp(db: Db, dataDir: string) {
     if (typeof b.next !== 'string' || b.next.length < 8) return fail(c, 400, 'password_short')
     await db.query('UPDATE users SET password_hash = $1, must_change_password = false WHERE id = $2', [hashPassword(b.next), user.id])
     // Sign out every other device.
-    await db.query('DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2', [user.id, sha256(getCookie(c, 'sid')!)])
+    await db.query('DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2', [user.id, sha256(sid)])
     return c.json({ ok: true })
   })
 
@@ -808,10 +815,7 @@ export function createApp(db: Db, dataDir: string) {
       [c.get('user').id, p.id],
     )
     const ancestors = await all(
-      `WITH RECURSIVE a(id, parent_id, title, depth) AS (
-         SELECT id, parent_id, title, 0 FROM pages WHERE id = $1
-         UNION ALL SELECT p.id, p.parent_id, p.title, a.depth + 1 FROM pages p JOIN a ON p.id = a.parent_id)
-       SELECT id, title FROM a WHERE depth > 0 ORDER BY depth DESC`,
+      `WITH RECURSIVE ${pathCte('a')} SELECT id, title FROM a WHERE depth > 0 ORDER BY depth DESC`,
       [p.id],
     )
     return c.json({
@@ -825,9 +829,7 @@ export function createApp(db: Db, dataDir: string) {
       starred: !!(await one('SELECT 1 FROM page_stars WHERE page_id = $1 AND user_id = $2', [p.id, c.get('user').id])),
       watching: !!(await one('SELECT 1 FROM page_watches WHERE page_id = $1 AND user_id = $2', [p.id, c.get('user').id])),
       restricted: !!(await one(
-        `WITH RECURSIVE path(id, parent_id) AS (SELECT id, parent_id FROM pages WHERE id = $1
-           UNION ALL SELECT x.id, x.parent_id FROM pages x JOIN path ON x.id = path.parent_id)
-         SELECT 1 FROM page_restrictions r JOIN path ON r.page_id = path.id LIMIT 1`,
+        `WITH RECURSIVE ${pathCte('path')} SELECT 1 FROM page_restrictions r JOIN path ON r.page_id = path.id LIMIT 1`,
         [p.id],
       )),
     })
@@ -893,7 +895,8 @@ export function createApp(db: Db, dataDir: string) {
     const b = await c.req.json<any>().catch(() => ({}))
     const parentId = b.parentId == null ? null : Number(b.parentId)
     const index = Number.isInteger(b.index) && b.index >= 0 ? b.index : Number.MAX_SAFE_INTEGER
-    const denied = (await guard(c, id(c), 'edit')) ?? (parentId !== null && Number.isInteger(parentId) ? await guard(c, parentId, 'edit') : null)
+    if (parentId !== null && !Number.isInteger(parentId)) return fail(c, 400, 'parent_not_found')
+    const denied = (await guard(c, id(c), 'edit')) ?? (parentId !== null ? await guard(c, parentId, 'edit') : null)
     if (denied) return denied
     const r = await tx(db, async (q) => {
       const p = (await q.query('SELECT * FROM pages WHERE id = $1 AND deleted_at IS NULL FOR UPDATE', [id(c)])).rows[0]
@@ -903,9 +906,7 @@ export function createApp(db: Db, dataDir: string) {
         if (!parent || parent.space_id !== p.space_id) return { status: 400 as const, error: 'parent_not_found' }
         // Refuse to move a page under itself or its own descendant.
         const cycle = await q.query(
-          `WITH RECURSIVE a(id, parent_id) AS (SELECT id, parent_id FROM pages WHERE id = $1
-             UNION ALL SELECT x.id, x.parent_id FROM pages x JOIN a ON x.id = a.parent_id)
-           SELECT 1 FROM a WHERE id = $2`,
+          `WITH RECURSIVE ${pathCte('a')} SELECT 1 FROM a WHERE id = $2`,
           [parentId, p.id],
         )
         if (cycle.rowCount) return { status: 400 as const, error: 'move_into_self' }
@@ -914,9 +915,7 @@ export function createApp(db: Db, dataDir: string) {
       // under a restricted page; anyone else would be widening access they don't control.
       if (c.get('user').role !== 'admin') {
         const restrictedAbove = async (start: number | null) => start === null ? new Set<number>() : new Set<number>((await q.query(
-          `WITH RECURSIVE a(id, parent_id) AS (SELECT id, parent_id FROM pages WHERE id = $1
-             UNION ALL SELECT x.id, x.parent_id FROM pages x JOIN a ON x.id = a.parent_id)
-           SELECT DISTINCT a.id FROM a JOIN page_restrictions r ON r.page_id = a.id`, [start])).rows.map((r) => Number(r.id)))
+          `WITH RECURSIVE ${pathCte('a')} SELECT DISTINCT a.id FROM a JOIN page_restrictions r ON r.page_id = a.id`, [start])).rows.map((r) => Number(r.id)))
         const before = await restrictedAbove(p.parent_id === null ? null : Number(p.parent_id))
         const after = await restrictedAbove(parentId)
         if ([...before].some((x) => !after.has(x))) return { status: 403 as const, error: 'move_drops_restrictions' }
@@ -1109,6 +1108,10 @@ export function createApp(db: Db, dataDir: string) {
       if (claim && r.rowCount) await db.query('DELETE FROM collab_updates WHERE page_id = $1', [pageId])
       return !!r.rowCount
     },
+    access: async (pageId, userId) => {
+      const u = await one('SELECT id, role FROM users WHERE id = $1 AND disabled_at IS NULL', [userId])
+      return u ? access(pageId, u) : null
+    },
     save: async (pageId, userId, title, doc, checkpoint) => {
       // Someone who lost edit rights while the room was open no longer gets their edits saved.
       const u = await one('SELECT id, role, name FROM users WHERE id = $1 AND disabled_at IS NULL', [userId])
@@ -1268,9 +1271,7 @@ export function createApp(db: Db, dataDir: string) {
     )
     // Restricted pages above this one, which also limit who gets here.
     const inherited = await all(
-      `WITH RECURSIVE a(id, parent_id, title, depth) AS (
-         SELECT id, parent_id, title, 0 FROM pages WHERE id = $1
-         UNION ALL SELECT p.id, p.parent_id, p.title, a.depth + 1 FROM pages p JOIN a ON p.id = a.parent_id)
+      `WITH RECURSIVE ${pathCte('a')}
        SELECT a.id, a.title FROM a WHERE a.depth > 0 AND EXISTS (SELECT 1 FROM page_restrictions r WHERE r.page_id = a.id)
        ORDER BY a.depth DESC`,
       [id(c)],
@@ -1284,19 +1285,15 @@ export function createApp(db: Db, dataDir: string) {
     const b = await c.req.json<any>().catch(() => ({}))
     if (!Array.isArray(b.entries) || b.entries.length > 1000) return fail(c, 400, 'bad_request')
     const user = c.get('user')
-    const map = new Map<number, 'view' | 'edit'>()
-    const groups = new Map<number, 'view' | 'edit'>()
-    for (const e of b.entries) {
-      if (!['view', 'edit'].includes(e?.level) || Number.isInteger(e?.userId) === Number.isInteger(e?.groupId)) return fail(c, 400, 'bad_request')
-      if (e.groupId) groups.set(e.groupId, e.level)
-      else map.set(e.userId, e.level)
-    }
+    const parsed = principals(b.entries, 'level', ['view', 'edit'] as const)
+    if (!parsed) return fail(c, 400, 'bad_request')
+    const { users: map, groups } = parsed
     // Whoever restricts a page keeps edit on it, so nobody locks themselves out by accident.
     if ((map.size || groups.size) && user.role !== 'admin') map.set(user.id, 'edit')
     const ids = [...map.keys()]
     const gids = [...groups.keys()]
-    if (ids.length && (await all('SELECT id FROM users WHERE id = ANY($1::bigint[])', [ids])).length !== ids.length) return fail(c, 400, 'user_not_found')
-    if (gids.length && (await all('SELECT id FROM groups WHERE id = ANY($1::bigint[])', [gids])).length !== gids.length) return fail(c, 400, 'group_not_found')
+    const missing = await missingPrincipal(db, ids, gids)
+    if (missing) return fail(c, 400, missing)
     await tx(db, async (q) => {
       await q.query('DELETE FROM page_restrictions WHERE page_id = $1', [id(c)])
       await q.query(

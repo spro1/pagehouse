@@ -2,7 +2,7 @@
 import type { Hono, Context } from 'hono'
 import { existsSync, readdirSync, rmSync, statSync, statfsSync } from 'node:fs'
 import { join } from 'node:path'
-import type { Db } from './db.ts'
+import { queries, type Db } from './db.ts'
 import { processStats, recentStats, prometheus, counter } from './metrics.ts'
 
 type Deps = {
@@ -192,8 +192,7 @@ export async function backupPolicy(db: Db): Promise<BackupPolicy> {
 
 export function registerAdmin(app: Hono<any>, { db, filesDir, fail, collab }: Deps & { collab: Rooms }) {
   app.get('/api/admin/health', async (c) => c.json(await health(db, collab)))
-  const one = async (sql: string, params: unknown[] = []) => (await db.query(sql, params)).rows[0]
-  const all = async (sql: string, params: unknown[] = []) => (await db.query(sql, params)).rows
+  const { one, all } = queries(db)
 
   app.get('/api/admin/stats', async (c) => {
     const [used, limit, counts, logical, spaces, largest, activity, pgVersion] = await Promise.all([

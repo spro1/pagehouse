@@ -7,8 +7,8 @@ import http from 'node:http'
 import https from 'node:https'
 import { isIP } from 'node:net'
 import { createHmac, randomBytes } from 'node:crypto'
-import type { Db } from './db.ts'
-import { guardedLookup, privateAddress } from './preview.ts'
+import { pathCte, publicUrl, type Db } from './db.ts'
+import { guardedLookup, hostAllowed, httpUrl, privateAddress } from './preview.ts'
 import { openSecret, sealSecret } from './sso.ts'
 import { TEXT } from './mail.ts'
 import { inc } from './metrics.ts'
@@ -18,29 +18,15 @@ const MAX_ATTEMPTS = 5
 export const EVENTS = ['page.created', 'page.updated', 'page.deleted', 'comment.created'] as const
 type Event = (typeof EVENTS)[number]
 
-const base = () => process.env.PUBLIC_URL?.replace(/\/$/, '') ?? ''
-const pageUrl = (id: number) => (base() ? `${base()}/#/p/${id}` : `/#/p/${id}`)
-
-// Hosts on the private network that personal webhooks may reach (e.g. "chat.corp.local,.corp.local").
-const allowed = (host: string) =>
-  (process.env.WEBHOOK_ALLOW ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
-    .some((a) => (a.startsWith('.') ? host.endsWith(a) || host === a.slice(1) : host === a))
-
-export function httpUrl(v: unknown): string | null {
-  try {
-    const u = new URL(String(v))
-    return /^https?:$/.test(u.protocol) && !u.username && !u.password && String(v).length <= 2000 ? u.toString() : null
-  } catch {
-    return null
-  }
-}
+const pageUrl = (id: number) => `${publicUrl() ?? ''}/#/p/${id}`
 
 /** POSTs JSON and resolves with the status code. Redirects are not followed. With `guard`, private addresses are
  *  refused unless WEBHOOK_ALLOW lists the host (any user can set a personal webhook; only admins set the others). */
 export function postJson(url: string, body: string, headers: Record<string, string>, guard: boolean): Promise<number> {
   return new Promise((resolve, reject) => {
     const u = new URL(url)
-    const trusted = !guard || allowed(u.hostname.toLowerCase())
+    // WEBHOOK_ALLOW: hosts on the private network that personal webhooks may reach (e.g. "chat.corp.local,.corp.local").
+    const trusted = !guard || hostAllowed(process.env.WEBHOOK_ALLOW, u.hostname.toLowerCase())
     const literal = u.hostname.replace(/^\[|\]$/g, '')
     if (isIP(literal) && !trusted && privateAddress(literal)) return reject(new Error('private address'))
     const req = (u.protocol === 'https:' ? https : http).request(u, {
@@ -145,9 +131,7 @@ export function createWebhooks(db: Db) {
   async function emit(event: Event, pageId: number, actorId: number, extra: Record<string, unknown> = {}) {
     const page = (await db.query(
       `SELECT p.id, p.title, s.id AS space_id, s.key, s.name AS space,
-         EXISTS (WITH RECURSIVE up(id, parent_id) AS (SELECT id, parent_id FROM pages WHERE id = $1
-                   UNION ALL SELECT q.id, q.parent_id FROM pages q JOIN up ON q.id = up.parent_id)
-                 SELECT 1 FROM page_restrictions r JOIN up ON r.page_id = up.id) AS restricted
+         EXISTS (WITH RECURSIVE ${pathCte('up')} SELECT 1 FROM page_restrictions r JOIN up ON r.page_id = up.id) AS restricted
        FROM pages p JOIN spaces s ON s.id = p.space_id WHERE p.id = $1`,
       [pageId],
     )).rows[0]
@@ -213,7 +197,7 @@ export function createWebhooks(db: Db) {
       return { url, events, name, spaceId, enabled: b.enabled !== false }
     }
     const newSecret = () => `whsec_${randomBytes(24).toString('base64url')}`
-    const hookId = (c: Context) => Number(c.req.param('id'))
+    const hookId = (c: Context) => (/^\d+$/.test(c.req.param('id') ?? '') ? Number(c.req.param('id')) : 0)
 
     app.get('/api/admin/webhooks', async (c) => c.json({ events: EVENTS, hooks: (await db.query(`SELECT ${cols} FROM webhooks ORDER BY id`)).rows }))
     app.post('/api/admin/webhooks', async (c) => {

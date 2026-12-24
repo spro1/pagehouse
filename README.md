@@ -131,7 +131,7 @@ This deploys PostgreSQL, a daily backup CronJob and a generated database passwor
 4. **Spaces.** Create one per team, and make sensitive ones (HR, management) **Private**.
 5. **Backups.** In **Admin → Overview**, check that "Last automatic backup" appears. Then copy `/opt/pagehouse/backups` off the server, for example to a NAS.
 6. **Storage limit (optional).** Set it in **Admin → Overview**. At the limit, text still saves; only new uploads are refused.
-7. **Email (optional).** Set `SMTP_URL` in `.env` for notification emails and "Forgot your password?" reset links. Without it, admins issue reset links or temporary passwords in **Admin → People**.
+7. **Email (optional).** Set `SMTP_URL` in `.env` for notification emails and "Forgot your password?" reset links (the reset links also need `PUBLIC_URL`). Without it, admins issue reset links or temporary passwords in **Admin → People**.
 8. **Bring your old docs.** See [moving from another wiki](#moving-from-another-wiki).
 
 ## Operations
