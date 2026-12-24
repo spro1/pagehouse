@@ -1326,9 +1326,11 @@ export function createApp(db: Db, dataDir: string) {
       // Hangul pairs narrow through their index first: pg_trgm's can't serve a two-syllable word like "배포".
       const grams = hangulBigrams(stem)
       const has = (alias: string) => (grams.length ? `${alias}.grams @> ${add(grams)}::text[] AND ` : '')
-      // Body searches also look in comments and attachment names.
+      // Body searches also look in comments and attachment names. Title and text are separate branches (not one OR)
+      // so each goes through its own trigram index instead of reading every page.
       where.push(titleOnly ? `(${has('p')}p.title ILIKE ${like})` : `p.id IN (
-        SELECT x.id FROM pages x WHERE ${has('x')}(x.title ILIKE ${like} OR x.text ILIKE ${like})
+        SELECT x.id FROM pages x WHERE ${has('x')}x.title ILIKE ${like}
+        UNION SELECT x.id FROM pages x WHERE ${has('x')}x.text ILIKE ${like}
         UNION SELECT cm.page_id FROM comments cm WHERE ${has('cm')}cm.deleted_at IS NULL AND cm.body ILIKE ${like}
         UNION SELECT at.page_id FROM attachments at WHERE at.name ILIKE ${like})`)
     }

@@ -95,7 +95,7 @@ function inlineFrom(src: string): Node[] {
     if (last && JSON.stringify(last.marks ?? []) === JSON.stringify(marks)) last.text += text
     else out.push({ type: 'text', text, ...(marks.length ? { marks } : {}) })
   }
-  const re = /(`+)([\s\S]*?)\1|!\[([^\]]*)\]\(([^)\s]+)\)|\[([^\]]+)\]\(([^)\s]+)\)|\*\*([\s\S]+?)\*\*|__([\s\S]+?)__|~~([\s\S]+?)~~|==([\s\S]+?)==|\*([^*\s][^*]*?)\*|_([^_\s][^_]*?)_|( {2,}|\\)\n/g
+  const re = /(`+)([\s\S]*?)\1|!\[([^\[\]]*)\]\(([^)\s]+)\)|\[([^\[\]]+)\]\(([^)\s]+)\)|\*\*([\s\S]+?)\*\*|__([\s\S]+?)__|~~([\s\S]+?)~~|==([\s\S]+?)==|\*([^*\s][^*]*?)\*|_([^_\s][^_]*?)_|( {2,}|\\)\n/g
   const walk = (s: string, marks: NonNullable<Node['marks']>) => {
     let i = 0
     for (const m of s.matchAll(re)) {

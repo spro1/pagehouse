@@ -83,8 +83,11 @@ export function Palette({ onClose }: { onClose: () => void }) {
   const [sel, setSel] = useState(0)
   useEffect(() => {
     if (!q.trim()) return setResults([]), setSearched(''), setTotal(0)
-    const timer = setTimeout(() => api(`/api/search?limit=8&q=${encodeURIComponent(q)}`).then((r) => (setResults(r.results), setTotal(r.total), setSearched(q), setSel(0))), 160)
-    return () => clearTimeout(timer)
+    // An answer to an earlier, slower query must not replace the newer one.
+    let live = true
+    const timer = setTimeout(() => api(`/api/search?limit=8&q=${encodeURIComponent(q)}`)
+      .then((r) => live && (setResults(r.results), setTotal(r.total), setSearched(q), setSel(0)), () => {}), 160)
+    return () => ((live = false), clearTimeout(timer))
   }, [q])
   useEffect(() => { document.querySelector('.palette-results .on')?.scrollIntoView({ block: 'nearest' }) }, [sel])
   const go = (id: number) => ((location.hash = `#/p/${id}`), onClose())

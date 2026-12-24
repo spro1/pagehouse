@@ -24,3 +24,17 @@ test('markdown out: an image caption becomes the title', () => {
   const md = toMarkdown('T', { type: 'doc', content: [{ type: 'image', attrs: { src: 'a.png', alt: 'x', caption: 'say "hi"' } }] })
   assert.ok(md.includes('![x](a.png "say \\"hi\\"")'), md)
 })
+
+test('unclosed brackets cost time in proportion to their number, not its square', () => {
+  for (const open of ['[', '![']) {
+    const src = open.repeat(100_000 / open.length)
+    const at = performance.now()
+    const doc = fromMarkdown(src) as any
+    assert.ok(performance.now() - at < 500, `${open} took ${Math.round(performance.now() - at)}ms`)
+    assert.equal(doc.content[0].content[0].text, src)
+  }
+  // Links and images still parse.
+  const doc = fromMarkdown('see [the docs](https://x.example/a) and ![pic](https://x.example/p.png)') as any
+  assert.match(JSON.stringify(doc), /"href":"https:\/\/x\.example\/a"/)
+  assert.match(JSON.stringify(doc), /x\.example\/p\.png/)
+})
